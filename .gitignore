@@ -1,0 +1,27 @@
+.idea/
+.idea
+
+# Live bridge state. Never commit it. bbctl writes config.yaml mode 0600.
+config.yaml
+registration.yaml
+*.yaml
+!pkg/connector/example-config.yaml
+!config/bbctl-bridgev2.example.yaml
+!config/network.example.yaml
+!.pre-commit-config.yaml
+
+*.json
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.log
+*.bak
+/logs/
+/mautrix-zalo
+
+__pycache__/
+*.pyc
+.venv/
+coverage.out
+*.test

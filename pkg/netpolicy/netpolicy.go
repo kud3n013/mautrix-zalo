@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Package netpolicy is the default HTTP policy for tests and for any bridge
+// code that has not been given a protocol transport.
+//
+// The default dials nothing. The only opt-in is numeric loopback (127.0.0.1
+// and ::1), which is what httptest uses. Names, metadata addresses, proxies,
+// URL userinfo, and non-HTTP schemes are rejected. There is no "allow the
+// public internet" switch: a Zalo transport does not exist in this tree.
+package netpolicy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"time"
+)
+
+// ErrDisabled is returned when a dial or request is not on the allow list.
+var ErrDisabled = errors.New("outbound network is disabled")
+
+// ErrURLRejected is returned for schemes, userinfo, or hosts the policy refuses
+// before a dial.
+var ErrURLRejected = errors.New("url rejected by network policy")
+
+// DialFunc is a dialer used only after the policy has allowed the address.
+type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// Policy controls outbound dials. The zero value denies every dial.
+type Policy struct {
+	// AllowLoopback permits TCP to 127.0.0.1 and ::1 only.
+	AllowLoopback bool
+	// Dial, when set, is called only after an address is allowed. Tests use it
+	// to prove forbidden addresses never reach a real dial.
+	Dial DialFunc
+}
+
+// DialContext dials if the policy allows addr. Forbidden addresses return
+// before Dial or the standard library dialer is called.
+func (p Policy) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if !p.AllowLoopback {
+		return nil, ErrDisabled
+	}
+	if network != "tcp" && network != "tcp4" && network != "tcp6" {
+		return nil, fmt.Errorf("%w: %s is not tcp", ErrDisabled, network)
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrURLRejected, err)
+	}
+	if port == "" {
+		return nil, fmt.Errorf("%w: missing port", ErrURLRejected)
+	}
+	if !exactLoopback(host) {
+		return nil, fmt.Errorf("%w: %s is not loopback", ErrDisabled, host)
+	}
+	if p.Dial != nil {
+		return p.Dial(ctx, network, addr)
+	}
+	var d net.Dialer
+	d.Timeout = 5 * time.Second
+	return d.DialContext(ctx, network, net.JoinHostPort(host, port))
+}
+
+func exactLoopback(host string) bool {
+	// Compare the literal text. net.ParseIP accepts IPv4-mapped forms such as
+	// ::ffff:127.0.0.1, and those must not count as loopback.
+	if host != "127.0.0.1" && host != "::1" {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4.Equal(net.IPv4(127, 0, 0, 1))
+	}
+	return ip.Equal(net.IPv6loopback)
+}
+
+// Client returns an HTTP client that ignores proxy environment variables and
+// follows redirects only when the next hop is still allowed.
+func (p Policy) Client() *http.Client {
+	base := &http.Transport{
+		Proxy:               nil,
+		DialContext:         p.DialContext,
+		DisableKeepAlives:   true,
+		ForceAttemptHTTP2:   false,
+		TLSHandshakeTimeout: 5 * time.Second,
+		IdleConnTimeout:     time.Second,
+	}
+	return &http.Client{
+		Transport: policyTransport{p: p, base: base},
+		Timeout:   10 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 2 {
+				return fmt.Errorf("%w: too many redirects", ErrURLRejected)
+			}
+			return p.checkRequest(req)
+		},
+	}
+}
+
+type policyTransport struct {
+	p    Policy
+	base http.RoundTripper
+}
+
+func (t policyTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := t.p.checkRequest(r); err != nil {
+		return nil, err
+	}
+	return t.base.RoundTrip(r)
+}
+
+func (p Policy) checkRequest(r *http.Request) error {
+	if r == nil || r.URL == nil {
+		return fmt.Errorf("%w: missing url", ErrURLRejected)
+	}
+	if r.URL.Scheme != "http" && r.URL.Scheme != "https" {
+		return fmt.Errorf("%w: scheme %q", ErrURLRejected, r.URL.Scheme)
+	}
+	if r.URL.User != nil {
+		return fmt.Errorf("%w: userinfo", ErrURLRejected)
+	}
+	host := r.URL.Hostname()
+	if h := r.Host; h != "" {
+		if name, _, err := net.SplitHostPort(h); err == nil {
+			host = name
+		} else {
+			host = h
+		}
+		if urlHost := r.URL.Hostname(); urlHost != "" && !hostsEqual(urlHost, host) {
+			return fmt.Errorf("%w: host header %q does not match url %q", ErrURLRejected, host, urlHost)
+		}
+		host = r.URL.Hostname()
+	}
+	if p.AllowLoopback && exactLoopback(host) {
+		return nil
+	}
+	if host == "" {
+		return fmt.Errorf("%w: missing host", ErrURLRejected)
+	}
+	return fmt.Errorf("%w: %s", ErrDisabled, host)
+}
+
+func hostsEqual(a, b string) bool {
+	ipA := net.ParseIP(a)
+	ipB := net.ParseIP(b)
+	if ipA != nil && ipB != nil {
+		return ipA.Equal(ipB)
+	}
+	return stringsEqualFoldASCII(a, b)
+}
+
+func stringsEqualFoldASCII(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
+
+// GuardStdlib replaces the process-wide default client and transport with a
+// deny-all policy. Tests call it from TestMain so a stray http.Get cannot
+// leave the machine.
+func GuardStdlib() {
+	c := Policy{}.Client()
+	http.DefaultClient = c
+	http.DefaultTransport = c.Transport
+}
+
+// DrainAndClose reads and closes resp so a test server can shut down.
+func DrainAndClose(resp *http.Response) {
+	if resp == nil || resp.Body == nil {
+		return
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+}

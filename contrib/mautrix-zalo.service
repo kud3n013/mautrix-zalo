@@ -1,0 +1,20 @@
+[Unit]
+Description=Self-hosted Zalo bridge for Beeper (mautrix-zalo)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# bbctl run does not support this bridge. This unit is not bbctl.
+User=mautrix-zalo
+Group=mautrix-zalo
+WorkingDirectory=/var/lib/mautrix-zalo
+ExecStartPre=/usr/bin/mkdir -p /var/lib/mautrix-zalo/logs
+ExecStart=/usr/local/bin/mautrix-zalo -c /var/lib/mautrix-zalo/config.yaml
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

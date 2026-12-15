@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # cmd/mautrix-zalo links mattn/go-sqlite3. CGO_ENABLED=0 cannot build it.
+  # Safeguard packages stay stdlib; internal/modcheck enforces that.
+  CGO_ENABLED: "1"
+  GOTOOLCHAIN: local
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version: ["1.26", "1.27"]
+    name: test (go ${{ matrix.go-version }})
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ matrix.go-version }}
+
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+
+      - name: vet
+        run: go vet ./...
+
+      - name: test
+        run: go test -count=1 ./...
+
+      - name: build
+        run: go build -o mautrix-zalo ./cmd/mautrix-zalo
+
+      - name: safeguard packages stay stdlib
+        run: go test -count=1 ./internal/modcheck
+
+  packaging:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: unittest
+        run: python3 -m unittest discover -s packaging -v
+
+      - name: compileall
+        run: python3 -m compileall packaging scripts
+
+      - name: shell syntax
+        run: sh -n build.sh docker-run.sh

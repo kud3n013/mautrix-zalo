@@ -1,0 +1,88 @@
+# SHAPE EXAMPLE ONLY. Do not start this file.
+# Real config: `bbctl config --type bridgev2` writes mode 0600 with live tokens.
+# Every secret below is a stand-in the checker rejects. Do not boot this file.
+# There is no registration.yaml. id, as_token, and hs_token stand in for the
+# appservice registration hungryserv returns to bbctl. Do not replace this file
+# with the output of `mautrix-zalo -g`.
+#
+# bbctl also emits backfill, encryption rotation, and other keys. Leave those
+# as bbctl wrote them. This file only pins the keys the checker requires.
+# It has no network: section and no command_prefix. The merge script adds both.
+
+bridge:
+    personal_filtering_spaces: true
+    split_portals: true
+    only_bridge_tags: [m.favourite, m.lowpriority]
+    relay:
+        enabled: false
+    permissions:
+        "@exampleuser:beeper.com": admin
+
+database:
+    type: sqlite3-fk-wal
+    uri: file:sh-zalo.db?_txlock=immediate
+    max_open_conns: 5
+    max_idle_conns: 2
+
+homeserver:
+    address: https://matrix.beeper.com/_hungryserv/exampleuser
+    domain: beeper.local
+    software: hungry
+    status_endpoint: null
+    async_media: true
+    websocket: true
+    ping_interval_seconds: 180
+
+appservice:
+    address: irrelevant
+    hostname: 0.0.0.0
+    port: 4000
+    id: APPSERVICE_ID_PLACEHOLDER
+    bot:
+        username: sh-zalobot
+    ephemeral_events: true
+    async_transactions: false
+    as_token: AS_TOKEN_PLACEHOLDER
+    hs_token: HS_TOKEN_PLACEHOLDER
+    username_template: sh-zalo_{{.}}
+
+matrix:
+    federate_rooms: false
+
+provisioning:
+    prefix: /_matrix/provision
+    shared_secret: ASMUX_LOGIN_TOKEN_PLACEHOLDER
+
+public_media:
+    enabled: false
+    signing_key: ASMUX_LOGIN_TOKEN_PLACEHOLDER
+
+direct_media:
+    enabled: false
+
+double_puppet:
+    servers:
+        beeper.com: https://matrix.beeper.com/_hungryserv/exampleuser
+    allow_discovery: false
+    secrets:
+        beeper.com: "as_token:AS_TOKEN_PLACEHOLDER"
+
+encryption:
+    allow: true
+    default: true
+    require: true
+    appservice: true
+    msc4190: false
+    pickle_key: PICKLE_KEY_PLACEHOLDER
+
+logging:
+    min_level: debug
+    writers:
+        - type: stdout
+          format: pretty-colored
+        - type: file
+          format: json
+          filename: ./logs/bridge.log
+          max_size: 100
+          max_backups: 10
+          compress: false

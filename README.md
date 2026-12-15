@@ -1,0 +1,219 @@
+# mautrix-zalo
+
+Self-hosted Zalo bridge skeleton for a Beeper account. One foreground `mautrix-zalo` process dials hungryserv over the appservice websocket. Beeper does not dial this process, and there is no public address. The process does not dial Zalo.
+
+## What is implemented
+
+- Go module `go.mau.fi/mautrix-zalo`.
+- Matrix bridgev2 skeleton in `cmd/mautrix-zalo` and `pkg/connector`: config upgrader, cookie login step for `zpw_sek`, portal and ghost metadata, direct-chat id mapping. The default session opener returns `FI.MAU.ZALO.NETWORK_NOT_IMPLEMENTED` and does not store a login. There is no Zalo HTTP client and no poll loop.
+- `pkg/zalolib`: local model of what the open `zalo-for-linux` tree actually contains (session-record checks, the `zpw_sek` cookie and the SHA-256 offline-cache key, session error classes, message identity, redaction, BinNet tag numbers). `Connect`, `Login`, `Send`, `FetchEvents`, and `DownloadMedia` return `ErrProtocolUnavailable`. That package does not dial the network and does not import mautrix.
+- Safeguards: `pkg/netpolicy` denies every dial unless a test opts into numeric loopback; `pkg/redact` strips credentials from logs; `pkg/configval` rejects protocol URLs and cookies in YAML; `pkg/sessionstore` keeps opaque checkpoints at mode 0600; `pkg/schemacheck` refuses framework table names in child SQL. Only `pkg/netpolicy` may import `net/http`.
+- Operator packaging: bbctl bridgev2 config shape, merge and check scripts, Docker entrypoint, systemd unit. The Python helpers check and edit YAML. They do not speak Zalo.
+
+## What is blocked
+
+The open `zalo-for-linux` repo is an Electron shell. It does not contain chat HTTP paths, socket frames, or a login exchange. This repository does not invent those. Not implemented: live messaging, polling, history, media, groups, reactions, calls, and any endpoint that is not in that tree.
+
+`poll_interval_seconds` is reserved. The connector, `pkg/configval`, and the packaging checker all require an integer from 5 to 3600. None of them start a poller. `pkg/connector` does not call `pkg/zalolib`. A future session client has to be a real capture installed with `ZaloConnector.OpenSession`. Until then the bridge cannot log in or send.
+
+The binary is not started by bbctl.
+
+`bbctl run` does not support this bridge. The error is: Unsupported bridge type for bbctl run. Do not use `bbctl run --custom-startup-command` to pretend otherwise. Do not add zalo to officialBridges. Do not modify bridge-manager. There is no `zalo` template. `--type bridgev2` is required.
+
+Not affiliated with Beeper, Zalo, or VNG. An unofficial client can break or violate Zalo's terms; that risk stays with the operator. Beeper does not support self-hosted bridges in the normal support channel. The room is [#self-hosting:beeper.com](https://matrix.to/#/#self-hosting:beeper.com).
+
+License: AGPL-3.0-or-later (`LICENSE`).
+
+## Limitations
+
+- One Beeper user and one Zalo login. Relay is off. Permissions name that one user and nobody else.
+- The Beeper chat-networks screen has no Zalo row. There are no spaces and no "start chat" entry. Setup is a DM to `@sh-zalobot:beeper.local`. Open a portal with the bot's `pm` command.
+- `bridgeType` stored by `bbctl config` is `bridgev2`, not `zalo`. A missing Zalo icon is not a failed registration.
+- Text send is not implemented. Do not expect media, stickers, reactions, typing, presence, or calls. Zalo end-to-end encrypted chats are unsupported until a separate protocol spike says otherwise.
+- Groups are out of scope unless that spike already listed them.
+- `encryption.require` stays true. The bridge must consume to-device events and device lists on the appservice transaction. Do not point this config at Synapse. hungryserv does not implement the full Matrix client-server API. `encryption.appservice: true` is not a Synapse setting.
+- hungryserv allows one websocket per registration. A second connection, including `bbctl proxy`, gets close `4001` `conn_replaced` and one side dies. Do not run `bbctl proxy`.
+- The homeserver URL is not stable. Read it from the file `bbctl config` wrote. Do not hardcode a host.
+- No published container image. The Dockerfile does not build in a tree that has no `go.mod`. `./build.sh` exits with an error if `go.mod` is absent and does not fetch a module.
+- No systemd integration inside bbctl. `contrib/mautrix-zalo.service` is an operator unit, not `bbctl run`.
+
+## Register and configure
+
+Flags go before the bridge name. `bbctl config sh-zalo --type bridgev2` fails with: Too many arguments specified (flags must come before arguments).
+
+The bridge name must match `^[a-z0-9-]{1,32}$` and start with `sh-`. Use `sh-zalo`. `sh-Zalo` and `sh_zalo` fail the character rule. `zalo` fails the `sh-` rule. Do not pick a name that contains another network's identifier (`sh-zalotelegram` would be guessed as telegram).
+
+Generate a long pickle key once, before the first `bbctl config`. Rotating it later makes stored Megolm sessions unreadable. The template default is the shared literal `bbctl`; do not leave that in place.
+
+```
+python3 -c 'import secrets; print(secrets.token_hex(32))'
+bbctl login
+bbctl config --type bridgev2 --param pickle_key=PASTE_A_LONG_RANDOM_SECRET --output config.yaml sh-zalo
+python3 scripts/merge_network_config.py config.yaml
+python3 scripts/check_beeper_config.py config.yaml
+mkdir -p logs
+chmod 0600 config.yaml
+```
+
+`bbctl config --type bridgev2` is the registration. It does all of the following:
+
+1. Confirms the logged-in Beeper user.
+2. PUTs the appservice as self-hosted with push disabled, so hungryserv expects the bridge to open the websocket. Do not pass `--address`. Push mode would publish a public URL, and this bridge does not use it.
+3. POSTs bridge state `STARTING` with reason `SELF_HOST_REGISTERED`, `isSelfHosted` true, and `bridgeType` `bridgev2`.
+4. Writes bridgev2 YAML. Mode is `0600`. The file has no `network:` section. That is expected. `scripts/merge_network_config.py` prepends `config/network.example.yaml` and sets `bridge.command_prefix` to `!zalo` when bbctl omitted it. The framework default for an omitted prefix is `!`, which collides with other bridges.
+
+`bbctl config` does not print a startup command for type `bridgev2`. Start the binary yourself. It also does not create the data directory. `bbctl run` is not how you create it.
+
+Run the process with its working directory set to the directory that should hold the database and the log file. A relative `-c` path is resolved from that directory too.
+
+```
+mautrix-zalo -c config.yaml
+```
+
+Do not run `mautrix-zalo -e`. That writes the bridge's own example, which is not a hungryserv config. Do not run `mautrix-zalo -g`. A locally generated registration is not the one hungryserv issued, and Beeper will not accept it.
+
+`config/bbctl-bridgev2.example.yaml` is a redacted shape, not a config you can boot. The checker rejects it because every secret contains `PLACEHOLDER`.
+
+### What you must not edit
+
+Leave these as bbctl wrote them:
+
+- `homeserver.address`, `homeserver.domain: beeper.local`, `homeserver.software: hungry`, `homeserver.websocket: true`, `homeserver.status_endpoint: null`, `homeserver.async_media: true`
+- `appservice.id`, `appservice.as_token`, `appservice.hs_token`, `appservice.bot.username` (`sh-zalobot`), `appservice.username_template` (`sh-zalo_{{.}}`), `appservice.address: irrelevant`, `appservice.port: 4000`
+- `double_puppet.servers.beeper.com` (the hungry URL) and `double_puppet.secrets.beeper.com` (`as_token:` plus the as_token). Never put `beeper.local` in the double-puppet server map. Ghosts and the bot live on `beeper.local`. The human user lives on `beeper.com`.
+- `bridge.permissions`: exactly `@yourname:beeper.com: admin`. No `*`.
+- `encryption.allow`, `encryption.default`, `encryption.require`, and `encryption.appservice` all true. `encryption.msc4190` false.
+- `provisioning.shared_secret` and `public_media.signing_key` (both the asmux login token). `provisioning.prefix` stays `/_matrix/provision`.
+- `database.type: sqlite3-fk-wal` and the `database.uri` bbctl wrote.
+- `matrix.federate_rooms: false`, `public_media.enabled: false`, `direct_media.enabled: false`, `bridge.relay.enabled: false`, `bridge.split_portals: true`
+
+`appservice.port` `4000` is not the connector `DefaultPort` `29342`. Do not "fix" 4000 back to 29342. Beeper dials neither port. Do not publish port 4000. The template binds `0.0.0.0` because that is what bbctl emits; binding localhost is optional and is not required.
+
+`bbctl config` on an existing bridge PUTs again and can issue new tokens. If you regenerate, install the new file and restart. Do not keep a cached as_token from the first run. To inspect the current registration without another PUT:
+
+```
+bbctl register --get --json sh-zalo
+```
+
+That GET is not the setup command. `bbctl register sh-zalo` without `--get` still PUTs, and it posts state `RUNNING` with an empty bridge type. Do not use it to set this bridge up.
+
+## Secrets
+
+`config.yaml` holds every bridge credential in plaintext. Mode `0600`. Losing the file is equivalent to leaking all of them. Do not commit it. `.gitignore` ignores `config.yaml`, `registration.yaml`, `*.db`, and `*.log`. The merge script refuses to edit anything under `config/` so the shape example stays a shape example.
+
+| Secret | Where it lives | What it is for |
+| --- | --- | --- |
+| Beeper access token (`syt_` or `bat_`) | `$HOME/.config/bbctl/config.json` | `bbctl` talking to Beeper. Not the bridge config. |
+| `appservice.as_token` | `config.yaml` | Websocket `Authorization` bearer, double-puppet secret, bridge-state bearer. |
+| `appservice.hs_token` | `config.yaml` | Homeserver-to-appservice bearer on in-process HTTP. Distinct from the as_token. |
+| `provisioning.shared_secret` and `public_media.signing_key` | `config.yaml` | The asmux login token from whoami. Provisioning is not the v1 setup UI. |
+| `encryption.pickle_key` | `config.yaml` | Encrypts crypto state in the sqlite file. Set once with `--param pickle_key=`. |
+| Zalo session cookie | bridge sqlite database, not YAML | Pasted to the bot. Includes the HttpOnly cookie `zpw_sek` from a session you already have. |
+
+Do not paste `bbctl whoami --raw` into a ticket or a chat. The raw payload includes `asmuxData.login_token`. `bbctl whoami` without `--raw` is the status command.
+
+Do not export `BEEPER_BRIDGE_REGISTRATION_FILE`. That variable is also the flag `bbctl proxy` reads, and this bridge does not use the proxy.
+
+Export the Zalo cookie yourself from a browser you are already logged into at `https://chat.zalo.me`. Do not scrape `zalo-for-linux` or a running Electron profile. Paste the cookie into the management room. It is stored in the bridge database. Do not copy it into YAML and do not commit it.
+
+The checker prints key names only. It does not print token values. It rejects `PLACEHOLDER`, `REPLACE_ME`, the pickle key `bbctl`, and any mode with group or other permission bits.
+
+## Database and storage
+
+Linux paths from the bbctl tree this packaging was written against (`bridge-manager` `v0.15.0-28-g730db75`). Older docs say `~/.config/bbctl.json` and `~/.local/share/bbctl`. The code migrates the config to `$HOME/.config/bbctl/config.json` and stores data in `$HOME/.local/share/bbctl/prod` (`{bridge_data_dir}` for `--env prod`, the default). Darwin uses a different data root. Do not trust `userInfo.hungryUrl`; it is decoded and ignored.
+
+| Path | What it is |
+| --- | --- |
+| `$HOME/.config/bbctl/config.json` | bbctl credentials. Mode `0600`. |
+| `$HOME/.local/share/bbctl/prod` | `bridge_data_dir` for prod. |
+| `$HOME/.local/share/bbctl/prod/sh-zalo/` | Recommended working directory. `bbctl config` does not create it. You do. |
+| `{cwd}/config.yaml` | The checked config. Mode `0600`. |
+| `{cwd}/sh-zalo.db` | Default database. The URI is `file:sh-zalo.db?_txlock=immediate`, relative to the process cwd, type `sqlite3-fk-wal`. |
+| `{cwd}/sh-zalo.db-wal`, `{cwd}/sh-zalo.db-shm` | SQLite WAL files beside the database. |
+| `{cwd}/logs/bridge.log` | JSON log. The config path is `./logs/bridge.log`. Create `logs/` before the first start or the file writer fails on open. |
+| `{database_dir}/sh-zalo-sh-zalo.db` | Only if `database_dir` is set in the bbctl config. The doubled prefix is what the template emits (`{database_dir}/sh-zalo-` plus the bridge name). Open the URI in the config. Do not invent a path. |
+| `/data/config.yaml`, `/data/sh-zalo.db`, `/data/logs/bridge.log` | Same layout inside the container. `/data` is the working directory. |
+
+`max_open_conns` is 5 and `max_idle_conns` is 2. bbctl does not generate a Postgres URI. Keep sqlite.
+
+Zalo session state belongs in that sqlite file (login metadata), not in a second secret file the delete path cannot see.
+
+### Delete and reset
+
+```
+bbctl delete sh-zalo
+```
+
+That removes the bridge on Beeper's servers (rooms and ghosts) after a confirmation prompt. Local files are removed only when they live in `{bridge_data_dir}/sh-zalo`, which is `$HOME/.local/share/bbctl/prod/sh-zalo` if you used the recommended directory. `bbctl delete` does not remove a database that exists only because `database_dir` is set, and it does not remove `/var/lib/mautrix-zalo` or any other cwd. Deleting the bridge from the Beeper client does not delete the local database either.
+
+Re-registering against a leftover sqlite file fails with room-membership errors: the bridge still believes it is in rooms Beeper has dropped. After a delete, remove `sh-zalo.db`, the `-wal` and `-shm` files, and the old config before you run `bbctl config` again.
+
+## Health and status
+
+There is no HTTP health URL. Beeper never connects to port 4000. Status moves on the appservice websocket as `bridge_status` (`state_event` in screaming snake case). `bbctl whoami` is how you read it back. The whoami object uses camelCase (`stateEvent`, `isSelfHosted`, `bridgeType`) and is a different schema from the websocket event.
+
+Immediately after `bbctl config`, `bbctl whoami` shows `sh-zalo` self-hosted, `bridgeType` `bridgev2`, state `STARTING`. The process has to move that forward itself. If it stays on `STARTING`, the bridge never sent `bridge_status`.
+
+| `state_event` | When |
+| --- | --- |
+| `STARTING` | `bbctl config` just registered the bridge (`SELF_HOST_REGISTERED`). Also a process that is still coming up. |
+| `UNCONFIGURED` | Process is connected and there is no Zalo login yet. This is the healthy idle state. |
+| `CONNECTING` | A login is in progress. |
+| `CONNECTED` | Would mean a session client listed chats. This build has no session client, so it does not reach this state. |
+| `BACKFILLING` | Would mean history catch-up. There is no history client. |
+| `TRANSIENT_DISCONNECT` | Would mean a temporary remote failure. There is no remote session. |
+| `BAD_CREDENTIALS` | Stored login has no `zpw_sek`. This build cannot ask Zalo whether a cookie is valid. |
+| `UNKNOWN_ERROR` | The default opener returns not-implemented, or a session client returned another error. Not proof that Zalo rejected anything. |
+| `LOGGED_OUT` | The Matrix user logged the network out. |
+| `RUNNING` | What a bare `bbctl register` posts. Not the steady state for this bridge. |
+| `BRIDGE_UNREACHABLE` | Beeper cannot see the bridge process. |
+
+`DELETED` is not a state this bridge sends.
+
+One websocket to hungryserv. Do not also run `bbctl proxy` "to check the connection". The proxy would announce `UNCONFIGURED` and then lose the socket to `conn_replaced`, and it cannot clear that state for you.
+
+Logs: stdout at debug, pretty-colored, plus `./logs/bridge.log` as JSON (100 MB, 10 backups, no compression). Do not log the config. A Matrix websocket line in that log means the process reached hungryserv. It does not mean a Zalo session exists. This build does not move from `UNCONFIGURED` to `CONNECTED`.
+
+Provisioning debug routes are enabled because the bbctl template turns them on. They are on port 4000, which you do not publish. The v1 setup UI is the bot DM, not the provisioning API and not the Beeper chat-networks dialog.
+
+The management room is `@sh-zalobot:beeper.local`. Ghosts are `@sh-zalo_<remote id>:beeper.local`. The remote id has to be one Matrix-localpart-safe token; the connector encodes it before the username template. Your own messages should appear as `@you:beeper.com` (double puppet), not as the bot.
+
+## Run it
+
+Foreground, from the data directory, after `mkdir -p logs`:
+
+```
+mautrix-zalo -c config.yaml
+```
+
+Stop it with SIGTERM. Do not copy bbctl's habit of exiting 1 after a requested shutdown.
+
+A systemd unit is in `contrib/mautrix-zalo.service`. It is not supervised by bbctl. Create the user and the directory yourself, put the checked `config.yaml` there (mode `0600`), and point `ExecStart` at the binary you built. `bbctl delete` will not remove `/var/lib/mautrix-zalo`. The unit's `ExecStartPre` creates `logs/`.
+
+### Docker
+
+Build only after `go.mod` and `cmd/mautrix-zalo` exist in the tree. No image is published.
+
+```
+docker build -t mautrix-zalo .
+```
+
+`Dockerfile.ci` is the runtime stage for a binary you already built with `./build.sh`. The image does not install ffmpeg. Sticker conversion is not part of this bridge.
+
+Mount the checked config at `/data/config.yaml`. The entrypoint `docker-run.sh` refuses to start when that file is missing, when `network:` was not merged, or when the file still contains `PLACEHOLDER`. It does not call bbctl, does not run `mautrix-zalo -e` or `mautrix-zalo -g`, and ignores a `registration.yaml` if one is lying next to the config. It creates `/data/logs`, then execs `mautrix-zalo -c /data/config.yaml` as uid 1337.
+
+```
+docker run --rm -v $HOME/.local/share/bbctl/prod/sh-zalo:/data mautrix-zalo
+```
+
+The host directory must already contain the checked `config.yaml`. The container does not register the bridge.
+
+## Development
+
+Packaging checks do not need Go, a Beeper account, or a Zalo account:
+
+```
+python3 -m unittest discover -s packaging -v
+```
+
+`make check` runs that. Details, the Go build, and what not to commit are in `docs/development.md`.

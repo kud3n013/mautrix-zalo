@@ -1,0 +1,23 @@
+# Runtime image that copies a binary built by ./build.sh on the host.
+# Same entrypoint contract as the Dockerfile: no bbctl, no registration
+# generation, no proxy. ffmpeg is intentionally absent; this bridge does
+# not package sticker conversion.
+
+ARG DOCKER_HUB="docker.io"
+
+FROM ${DOCKER_HUB}/alpine:3.24
+
+ENV UID=1337 \
+    GID=1337
+
+RUN apk add --no-cache su-exec ca-certificates olm bash jq curl
+
+ARG EXECUTABLE=./mautrix-zalo
+COPY $EXECUTABLE /usr/bin/mautrix-zalo
+COPY ./docker-run.sh /docker-run.sh
+COPY ./config/network.example.yaml /opt/mautrix-zalo/network.example.yaml
+ENV BRIDGEV2=1
+VOLUME /data
+WORKDIR /data
+
+CMD ["/docker-run.sh"]

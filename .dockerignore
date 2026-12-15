@@ -1,0 +1,12 @@
+config.yaml
+registration.yaml
+*.db
+*.db-wal
+*.db-shm
+*.log
+logs/
+mautrix-zalo
+.git
+__pycache__/
+*.pyc
+.idea/

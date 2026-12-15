@@ -1,0 +1,13 @@
+# Zalo network section.
+# `bbctl config --type bridgev2` does not emit this. Merge it in with
+# scripts/merge_network_config.py. Do not commit the merged file.
+#
+# displayname_template variables the connector may pass:
+#   .DisplayName - profile name when one exists. May be empty.
+#   .UserID - opaque remote user id. Empty until a session client provides one.
+network:
+    displayname_template: '{{or .DisplayName .UserID}} (Zalo)'
+    # Reserved. Nothing in this tree polls Zalo. Allowed range is 5..3600,
+    # shared with pkg/connector and pkg/configval. Not a rate limit and not
+    # a bbctl parameter.
+    poll_interval_seconds: 5

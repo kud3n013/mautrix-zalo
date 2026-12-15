@@ -19,6 +19,7 @@ registration.yaml
 *.bak
 /logs/
 /mautrix-zalo
+/dist/
 
 __pycache__/
 *.pyc

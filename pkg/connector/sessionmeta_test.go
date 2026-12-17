@@ -16,7 +16,7 @@ import (
 func TestConnectRejectsCookieOnlySession(t *testing.T) {
 	called := false
 	client := &ZaloClient{
-		connector: &ZaloConnector{OpenSession: func(ctx context.Context, cookies map[string]string) (Session, error) {
+		connector: &ZaloConnector{OpenSession: func(ctx context.Context, metadata *SessionMetadata) (Session, error) {
 			called = true
 			return &fakeSession{account: RemoteAccount{UserID: "user-1"}}, nil
 		}},

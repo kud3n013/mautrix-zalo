@@ -74,10 +74,10 @@ type Session interface {
 	Logout(ctx context.Context) error
 }
 
-// SessionOpener builds a Session from cookies the login flow collected.
-// The production opener turns the collected cookie into an authenticated
-// session. UnimplementedSessionOpener remains available for tests.
-type SessionOpener func(ctx context.Context, cookies map[string]string) (Session, error)
+// SessionOpener builds a Session from the stored session metadata.
+// The IMEI is part of the authenticated session contract and must be reused
+// when reconnecting; a cookie alone is not enough for Zalo's API.
+type SessionOpener func(ctx context.Context, metadata *SessionMetadata) (Session, error)
 
 // UnimplementedSession is the explicit stand-in for a missing Zalo client.
 type UnimplementedSession struct{}
@@ -117,7 +117,7 @@ func (UnimplementedSession) Logout(context.Context) error {
 }
 
 // UnimplementedSessionOpener is the default SessionOpener. It does not read
-// the cookie values and does not dial a network.
-func UnimplementedSessionOpener(context.Context, map[string]string) (Session, error) {
+// session metadata and does not dial a network.
+func UnimplementedSessionOpener(context.Context, *SessionMetadata) (Session, error) {
 	return nil, ErrNotImplemented
 }

@@ -40,9 +40,9 @@ var ErrLoginNetworkNotImplemented = bridgev2.RespError{
 }
 
 var loginFlows = []bridgev2.LoginFlow{{
-	Name:        msgFlowCookiesName.Message(),
-	Description: msgFlowCookiesDescription.Message(),
-	ID:          LoginFlowIDCookies,
+	Name:        msgFlowQRName.Message(),
+	Description: msgFlowQRDescription.Message(),
+	ID:          LoginFlowIDQR,
 }}
 
 func (z *ZaloConnector) GetLoginFlows() []bridgev2.LoginFlow {
@@ -50,14 +50,18 @@ func (z *ZaloConnector) GetLoginFlows() []bridgev2.LoginFlow {
 }
 
 func (z *ZaloConnector) CreateLogin(ctx context.Context, user *bridgev2.User, flowID string) (bridgev2.LoginProcess, error) {
+	if flowID == LoginFlowIDQR {
+		return &qrLogin{User: user, Main: z}, nil
+	}
 	if flowID != LoginFlowIDCookies {
 		return nil, bridgev2.ErrInvalidLoginFlowID
 	}
 	return &CookieLogin{User: user, Main: z}, nil
 }
 
-// CookieLogin is the only login process. It submits the zpw_sek cookie to
-// the configured SessionOpener, which is the live Zalo opener in production.
+// CookieLogin is a compatibility login process for clients that can provide a
+// native Zalo PC session cookie. The default login flow uses QR login because
+// a browser zpw_sek is not accepted by the PC API in all sessions.
 type CookieLogin struct {
 	User *bridgev2.User
 	Main *ZaloConnector
@@ -103,7 +107,8 @@ func (l *CookieLogin) SubmitCookies(ctx context.Context, cookies map[string]stri
 	if l != nil && l.Main != nil {
 		opener = l.Main.opener()
 	}
-	session, err := opener(ctx, cloneCookies(cookies))
+	metadata := &SessionMetadata{ZpwSek: cookies[SessionCookieName]}
+	session, err := opener(ctx, metadata)
 	if err != nil {
 		return nil, loginError(err)
 	}

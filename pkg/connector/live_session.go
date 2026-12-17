@@ -32,13 +32,15 @@ type liveDoFunc func(context.Context, netpolicy.Request) (netpolicy.Response, er
 // messages. It deliberately does not implement groups, media, or the binary
 // sync-v2 worker until those wire contracts are needed by the bridge.
 type liveSession struct {
-	mu      sync.RWMutex
-	do      liveDoFunc
-	cookies map[string]string
-	meta    SessionMetadata
-	account RemoteAccount
-	secret  []byte
-	users   map[string]RemoteUser
+	mu           sync.RWMutex
+	do           liveDoFunc
+	cookies      map[string]string
+	meta         SessionMetadata
+	account      RemoteAccount
+	secret       []byte
+	users        map[string]RemoteUser
+	imei         string
+	computerName string
 }
 
 var _ Session = (*liveSession)(nil)
@@ -47,17 +49,47 @@ var _ interface {
 	Poll(context.Context) ([]RemoteMessage, error)
 } = (*liveSession)(nil)
 
-// OpenLiveSession turns the zpw_sek cookie collected by the Matrix login flow
-// into the zpw_enk/session metadata required by the authenticated API.
-func OpenLiveSession(ctx context.Context, cookies map[string]string) (Session, error) {
+// OpenLiveSession turns stored Zalo session metadata into an authenticated
+// session. It reuses the IMEI that was issued during QR login.
+func OpenLiveSession(ctx context.Context, metadata *SessionMetadata) (Session, error) {
+	if metadata == nil {
+		return nil, fmt.Errorf("zalo: missing session metadata")
+	}
+	sek := strings.TrimSpace(metadata.ZpwSek)
+	if sek == "" {
+		return nil, fmt.Errorf("zalo: missing %s", SessionCookieName)
+	}
+	imei := metadata.IMEI
+	if imei == "" {
+		var err error
+		imei, err = newIMEI()
+		if err != nil {
+			return nil, err
+		}
+	}
+	computerName := metadata.ComputerName
+	if computerName == "" {
+		computerName = "DESKTOP"
+	}
+	return openLiveSession(ctx, map[string]string{SessionCookieName: sek}, imei, computerName)
+}
+
+// OpenLiveSessionWithDevice is used by QR login before metadata exists.
+func OpenLiveSessionWithDevice(ctx context.Context, cookies map[string]string, imei, computerName string) (Session, error) {
+	return openLiveSession(ctx, cookies, imei, computerName)
+}
+
+func openLiveSession(ctx context.Context, cookies map[string]string, imei, computerName string) (Session, error) {
 	sek := strings.TrimSpace(cookies[SessionCookieName])
 	if sek == "" {
 		return nil, fmt.Errorf("zalo: missing %s", SessionCookieName)
 	}
 	s := &liveSession{
-		do:      netpolicy.Policy{AllowZalo: true}.Do,
-		cookies: cloneCookies(cookies),
-		users:   make(map[string]RemoteUser),
+		do:           netpolicy.Policy{AllowZalo: true}.Do,
+		cookies:      cloneCookies(cookies),
+		users:        make(map[string]RemoteUser),
+		imei:         imei,
+		computerName: computerName,
 	}
 	if err := s.bootstrap(ctx); err != nil {
 		return nil, err
@@ -66,7 +98,8 @@ func OpenLiveSession(ctx context.Context, cookies map[string]string) (Session, e
 }
 
 func newLiveSession(do liveDoFunc, cookies map[string]string) *liveSession {
-	return &liveSession{do: do, cookies: cloneCookies(cookies), users: make(map[string]RemoteUser)}
+	imei, _ := newIMEI()
+	return &liveSession{do: do, cookies: cloneCookies(cookies), users: make(map[string]RemoteUser), imei: imei, computerName: "DESKTOP"}
 }
 
 func (s *liveSession) SessionMetadata() SessionMetadata {
@@ -88,12 +121,15 @@ func (s *liveSession) bootstrap(ctx context.Context) error {
 	if s.do == nil {
 		return errors.New("zalo: live session has no transport")
 	}
-	imei, err := newIMEI()
-	if err != nil {
-		return err
+	computerName := s.computerName
+	if computerName == "" {
+		computerName = "DESKTOP"
 	}
-	computerName := "DESKTOP"
 	ts := time.Now().Unix()
+	imei := s.imei
+	if imei == "" {
+		return errors.New("zalo: live session has no imei")
+	}
 	cipher, err := zalolib.NewParamCipher(transport.ZPWType, imei, ts)
 	if err != nil {
 		return err

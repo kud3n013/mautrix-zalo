@@ -5,14 +5,14 @@ Self-hosted Zalo bridge for a Beeper account. One foreground `mautrix-zalo` proc
 ## What is implemented
 
 - Go module `go.mau.fi/mautrix-zalo`.
-- Matrix bridgev2 connector in `cmd/mautrix-zalo` and `pkg/connector`: config upgrader, cookie login step for `zpw_sek`, authenticated Zalo PC API session bootstrap, direct-chat portals, text send, recent-message polling, and portal/ghost metadata.
+- Matrix bridgev2 connector in `cmd/mautrix-zalo` and `pkg/connector`: config upgrader, QR login through the official Zalo PC flow, authenticated Zalo PC API session bootstrap, direct-chat portals, text send, recent-message polling, and portal/ghost metadata.
 - `pkg/zalolib`: local model of what the open `zalo-for-linux` tree actually contains (session-record checks, the `zpw_sek` cookie and the SHA-256 offline-cache key, session error classes, message identity, redaction, BinNet tag numbers). `Connect`, `Login`, `Send`, `FetchEvents`, and `DownloadMedia` return `ErrProtocolUnavailable`. That package does not dial the network and does not import mautrix.
 - Safeguards: `pkg/netpolicy` denies every dial unless a test opts into numeric loopback; `pkg/redact` strips credentials from logs; `pkg/configval` rejects protocol URLs and cookies in YAML; `pkg/sessionstore` keeps opaque checkpoints at mode 0600; `pkg/schemacheck` refuses framework table names in child SQL. Only `pkg/netpolicy` may import `net/http`.
 - Operator packaging: bbctl bridgev2 config shape, merge and check scripts, Docker entrypoint, systemd unit. The Python helpers check and edit YAML. They do not speak Zalo.
 
 ## What is blocked
 
-The open `zalo-for-linux` repo is an Electron shell, so the live client was implemented from the official Zalo PC package's observed API contract and the independent ctdozlite protocol study. The supported path is cookie login, `getLoginInfo`, direct-chat discovery, direct text send, and recent-message polling. Groups, media, reactions, calls, and binary websocket sync remain out of scope. Read receipt submission is also not implemented.
+The open `zalo-for-linux` repo is an Electron shell, so the live client was implemented from the official Zalo PC package's observed API contract and the independent ctdozlite protocol study. The supported path is native PC QR login, `getLoginInfo`, direct-chat discovery, direct text send, and recent-message polling. A browser cookie login is retained only as a compatibility fallback because Zalo may reject a web `zpw_sek` at the PC API endpoint. Groups, media, reactions, calls, and binary websocket sync remain out of scope. Read receipt submission is also not implemented.
 
 `poll_interval_seconds` is the live poller interval. The connector and packaging checker require an integer from 5 to 3600. The first poll establishes a baseline; later direct-chat messages are queued as Matrix events.
 
@@ -108,13 +108,13 @@ That GET is not the setup command. `bbctl register sh-zalo` without `--get` stil
 | `appservice.hs_token` | `config.yaml` | Homeserver-to-appservice bearer on in-process HTTP. Distinct from the as_token. |
 | `provisioning.shared_secret` and `public_media.signing_key` | `config.yaml` | The asmux login token from whoami. Provisioning is not the v1 setup UI. |
 | `encryption.pickle_key` | `config.yaml` | Encrypts crypto state in the sqlite file. Set once with `--param pickle_key=`. |
-| Zalo session cookie | bridge sqlite database, not YAML | Pasted to the bot. Includes the HttpOnly cookie `zpw_sek` from a session you already have. |
+| Zalo session | bridge sqlite database, not YAML | Native PC QR login stores the resulting session metadata and cookie after phone confirmation. |
 
 Do not paste `bbctl whoami --raw` into a ticket or a chat. The raw payload includes `asmuxData.login_token`. `bbctl whoami` without `--raw` is the status command.
 
 Do not export `BEEPER_BRIDGE_REGISTRATION_FILE`. That variable is also the flag `bbctl proxy` reads, and this bridge does not use the proxy.
 
-Export the Zalo cookie yourself from a browser you are already logged into at `https://chat.zalo.me`. Do not scrape `zalo-for-linux` or a running Electron profile. Paste the cookie into the management room. It is stored in the bridge database. Do not copy it into YAML and do not commit it.
+The bridge uses the native PC QR flow by default. In the management room, send `!zalo login`; the bot posts a QR image. Scan it with the Zalo mobile app and approve the login on the phone. The bridge then obtains `zpw_sek` itself and bootstraps the encrypted session metadata. Do not copy a browser cookie unless using the compatibility cookie flow explicitly.
 
 The checker prints key names only. It does not print token values. It rejects `PLACEHOLDER`, `REPLACE_ME`, the pickle key `bbctl`, and any mode with group or other permission bits.
 

@@ -24,7 +24,7 @@ The actual desktop login path is QR-based:
 3. Poll `chk_wait_cfirm` until the phone confirms the login. The response sets `zpw_sek`.
 4. Call `getLoginInfo` with that cookie to receive the encrypted session metadata.
 
-The bridge currently collects an already-authenticated `zpw_sek` cookie through the bridgev2 cookie login step rather than rendering the QR flow itself. The API bootstrap after that cookie is the same `getLoginInfo` contract described below.
+The bridge uses the native PC QR flow by default. The login request creates a QR ticket with the official PC endpoint, waits for the phone to scan and confirm it, captures the server-issued `zpw_sek`, and then calls `getLoginInfo` with the same device identity.
 
 
 ```text

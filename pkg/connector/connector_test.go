@@ -33,7 +33,7 @@ func TestGetName(t *testing.T) {
 func TestLoginFlow(t *testing.T) {
 	connector := &ZaloConnector{}
 	flows := connector.GetLoginFlows()
-	if len(flows) != 1 || flows[0].ID != LoginFlowIDCookies {
+	if len(flows) != 1 || flows[0].ID != LoginFlowIDQR {
 		t.Fatalf("flows = %+v", flows)
 	}
 	if _, err := connector.CreateLogin(context.Background(), nil, "password"); !errors.Is(err, bridgev2.ErrInvalidLoginFlowID) {
@@ -217,9 +217,9 @@ func TestConnectDoesNotPretend(t *testing.T) {
 			{ID: "group-1", Kind: ChatKindGroup, Title: "Group"},
 		},
 	}
-	client.connector.OpenSession = func(ctx context.Context, cookies map[string]string) (Session, error) {
-		if cookies[SessionCookieName] != "fixture-sek" {
-			t.Fatalf("cookies = %+v", cookies)
+	client.connector.OpenSession = func(ctx context.Context, metadata *SessionMetadata) (Session, error) {
+		if metadata == nil || metadata.ZpwSek != "fixture-sek" {
+			t.Fatalf("metadata = %+v", metadata)
 		}
 		return fake, nil
 	}

@@ -118,7 +118,7 @@ func (c *ZaloClient) connectOutcome(ctx context.Context) ([]*simplevent.ChatResy
 	if c.connector != nil {
 		opener = c.connector.opener()
 	}
-	session, err := opener(ctx, cloneCookies(c.meta.Cookies))
+	session, err := opener(ctx, c.meta.SessionMetadata)
 	if err != nil {
 		return nil, stateForErr(err)
 	}

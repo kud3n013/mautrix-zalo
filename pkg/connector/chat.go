@@ -117,11 +117,16 @@ func (c *ZaloClient) chatInfo(chat RemoteChat) (*bridgev2.ChatInfo, error) {
 	if _, err := MakePortalID(chat.ID); err != nil {
 		return nil, fmt.Errorf("zalo: chat id: %w", err)
 	}
+	recipient, err := MakeUserID(chat.ID)
+	if err != nil {
+		return nil, fmt.Errorf("zalo: chat recipient: %w", err)
+	}
 	info := &bridgev2.ChatInfo{
 		CanBackfill: false,
 		Members: &bridgev2.ChatMemberList{
 			IsFull:           len(chat.Members) > 0,
 			TotalMemberCount: len(chat.Members),
+			OtherUserID:      recipient,
 			MemberMap:        make(bridgev2.ChatMemberMap, len(chat.Members)),
 		},
 	}

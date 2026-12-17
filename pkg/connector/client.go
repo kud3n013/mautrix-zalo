@@ -48,6 +48,7 @@ type ZaloClient struct {
 	pollMu        sync.Mutex
 	seenMessages  map[string]struct{}
 	baselineReady bool
+	phoneSync     phoneSyncState
 }
 
 var (

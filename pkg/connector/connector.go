@@ -12,6 +12,7 @@ import (
 	"fmt"
 
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/id"
 )
@@ -30,6 +31,7 @@ type ZaloConnector struct {
 	Config      Config
 	OpenSession SessionOpener
 	networkIcon id.ContentURIString
+	history     *historyStore
 }
 
 var (
@@ -56,7 +58,20 @@ func (z *ZaloConnector) Init(bridge *bridgev2.Bridge) {
 }
 
 func (z *ZaloConnector) Start(ctx context.Context) error {
-	if z == nil || z.Bridge == nil || z.Bridge.Bot == nil {
+	if z == nil || z.Bridge == nil {
+		return nil
+	}
+	if z.Bridge.DB != nil && z.Bridge.DB.Database != nil {
+		store, err := newHistoryStore(ctx, z.Bridge.DB.Database)
+		if err != nil {
+			return err
+		}
+		z.history = store
+	}
+	if proc, ok := z.Bridge.Commands.(*commands.Processor); ok {
+		proc.AddHandlers(phoneSyncCommand)
+	}
+	if z.Bridge.Bot == nil {
 		return nil
 	}
 	icon, _, err := z.Bridge.Bot.UploadMedia(ctx, "", officialZaloIcon, "zalo.png", "image/png")

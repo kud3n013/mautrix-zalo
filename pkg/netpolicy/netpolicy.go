@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Package netpolicy is the default HTTP policy for tests and for any bridge
-// code that has not been given a protocol transport.
+// Package netpolicy is the only package in the bridge that opens network
+// connections. It provides the HTTP client (Client, Do) and the WebSocket
+// client (DialWebSocket) used by the rest of the bridge.
 //
-// The default dials nothing. The only opt-in is numeric loopback (127.0.0.1
-// and ::1), which is what httptest uses. Names, metadata addresses, proxies,
-// URL userinfo, and non-HTTP schemes are rejected. There is no "allow the
-// public internet" switch: a Zalo transport does not exist in this tree.
+// The zero Policy dials nothing. There are two opt-ins:
+//
+//   - AllowLoopback permits numeric loopback only (127.0.0.1 and ::1), which is
+//     what httptest and the package tests use.
+//   - AllowZalo permits HTTPS and WSS on port 443 to official Zalo-owned domains
+//     (zalo.me, zaloapp.com, zdn.vn, zadn.vn), dialed over IPv4.
+//
+// Other names, metadata addresses, proxies, URL userinfo, and other schemes
+// are rejected before any dial. There is no general "allow the public
+// internet" switch.
 package netpolicy
 
 import (
@@ -41,6 +48,34 @@ type Policy struct {
 	// Dial, when set, is called only after an address is allowed. Tests use it
 	// to prove forbidden addresses never reach a real dial.
 	Dial DialFunc
+	// Timeout is the overall HTTP request timeout used by Client and Do,
+	// including reading the response body. Zero or negative means the
+	// default of 10 seconds (DefaultTimeout).
+	Timeout time.Duration
+	// MaxBodyBytes caps how many response body bytes Do reads; anything past
+	// the cap is silently dropped. Zero or negative means the default of
+	// 32 MiB (DefaultMaxBodyBytes).
+	MaxBodyBytes int64
+}
+
+// Defaults used when the corresponding Policy field is zero.
+const (
+	DefaultTimeout      = 10 * time.Second
+	DefaultMaxBodyBytes = 32 << 20
+)
+
+func (p Policy) timeout() time.Duration {
+	if p.Timeout > 0 {
+		return p.Timeout
+	}
+	return DefaultTimeout
+}
+
+func (p Policy) maxBodyBytes() int64 {
+	if p.MaxBodyBytes > 0 {
+		return p.MaxBodyBytes
+	}
+	return DefaultMaxBodyBytes
 }
 
 // DialContext dials if the policy allows addr. Forbidden addresses return
@@ -95,7 +130,8 @@ func exactLoopback(host string) bool {
 }
 
 // Client returns an HTTP client that ignores proxy environment variables and
-// follows redirects only when the next hop is still allowed.
+// follows redirects only when the next hop is still allowed. Its timeout is
+// p.Timeout, or DefaultTimeout when unset.
 func (p Policy) Client() *http.Client {
 	base := &http.Transport{
 		Proxy:               nil,
@@ -107,7 +143,7 @@ func (p Policy) Client() *http.Client {
 	}
 	return &http.Client{
 		Transport: policyTransport{p: p, base: base},
-		Timeout:   10 * time.Second,
+		Timeout:   p.timeout(),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 2 {
 				return fmt.Errorf("%w: too many redirects", ErrURLRejected)
@@ -214,7 +250,7 @@ func (p Policy) Do(ctx context.Context, req Request) (Response, error) {
 		return Response{}, err
 	}
 	defer resp.Body.Close()
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, p.maxBodyBytes()))
 	if readErr != nil {
 		return Response{}, readErr
 	}

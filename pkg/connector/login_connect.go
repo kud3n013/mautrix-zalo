@@ -18,3 +18,15 @@ func connectNewLogin(ctx context.Context, client connectable) {
 	}
 	client.Connect(ctx)
 }
+
+// startLoginPhoneSync offers the phone history sync after a new login, as
+// Zalo PC does, unless network.phone_sync_on_login is false.
+func startLoginPhoneSync(main *ZaloConnector, client any) {
+	zc, ok := client.(*ZaloClient)
+	if !ok || zc == nil || main == nil || !main.Config.SyncPhoneOnLogin() || zc.login == nil {
+		return
+	}
+	if err := zc.StartPhoneSync("login", nil); err != nil {
+		zc.login.Log.Warn().Err(err).Msg("Failed to start phone history sync after login")
+	}
+}

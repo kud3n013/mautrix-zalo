@@ -16,6 +16,8 @@ import (
 type Config struct {
 	DisplaynameTemplate string `yaml:"displayname_template"`
 	PollIntervalSeconds int    `yaml:"poll_interval_seconds"`
+	// PhoneSyncOnLogin asks the phone for message history after a new login.
+	PhoneSyncOnLogin *bool `yaml:"phone_sync_on_login"`
 
 	displaynameTemplate *template.Template `yaml:"-"`
 }
@@ -39,6 +41,12 @@ func (c *Config) PostProcess() error {
 	}
 	c.displaynameTemplate = parsed
 	return nil
+}
+
+// SyncPhoneOnLogin reports whether a new login should start a phone history
+// sync. It defaults to true, matching Zalo PC which offers the sync on login.
+func (c *Config) SyncPhoneOnLogin() bool {
+	return c == nil || c.PhoneSyncOnLogin == nil || *c.PhoneSyncOnLogin
 }
 
 // DisplaynameParams are the variables available to displayname_template.
@@ -71,6 +79,7 @@ func (c *Config) FormatDisplayname(displayName, userID string) string {
 func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Str, "displayname_template")
 	helper.Copy(up.Int, "poll_interval_seconds")
+	helper.Copy(up.Bool, "phone_sync_on_login")
 }
 
 func (z *ZaloConnector) GetConfig() (example string, data any, upgrader up.Upgrader) {

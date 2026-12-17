@@ -32,6 +32,9 @@ type UserLoginMetadata struct {
 	UserID          string            `json:"user_id,omitempty"`
 	DisplayName     string            `json:"display_name,omitempty"`
 	SessionMetadata *SessionMetadata  `json:"session_metadata,omitempty"`
+	// SyncIdentity is the base64 Curve25519 private key the phone history
+	// sync identifies this bridge with. It must stay stable across syncs.
+	SyncIdentity string `json:"sync_identity,omitempty"`
 }
 
 var _ database.MetaMerger = (*UserLoginMetadata)(nil)
@@ -41,6 +44,9 @@ func (m *UserLoginMetadata) CopyFrom(other any) {
 	m.Cookies = cloneCookies(updated.Cookies)
 	m.UserID = updated.UserID
 	m.DisplayName = updated.DisplayName
+	if updated.SyncIdentity != "" {
+		m.SyncIdentity = updated.SyncIdentity
+	}
 	if updated.SessionMetadata != nil {
 		copy := updated.SessionMetadata.clone()
 		m.SessionMetadata = &copy

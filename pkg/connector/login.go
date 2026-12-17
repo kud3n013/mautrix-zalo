@@ -132,6 +132,7 @@ func (l *CookieLogin) SubmitCookies(ctx context.Context, cookies map[string]stri
 		return nil, err
 	}
 	connectNewLogin(ul.Bridge.BackgroundCtx, ul.Client)
+	startLoginPhoneSync(l.Main, ul.Client)
 	name := account.DisplayName
 	if name == "" {
 		name = account.UserID

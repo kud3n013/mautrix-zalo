@@ -118,6 +118,7 @@ func (l *qrLogin) Wait(ctx context.Context) (*bridgev2.LoginStep, error) {
 		return nil, err
 	}
 	connectNewLogin(ul.Bridge.BackgroundCtx, ul.Client)
+	startLoginPhoneSync(l.Main, ul.Client)
 	name := account.DisplayName
 	if name == "" {
 		name = account.UserID

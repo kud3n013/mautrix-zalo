@@ -7,3 +7,8 @@ displayname_template: '{{or .DisplayName .UserID}} (Zalo)'
 # Allowed range is 5..3600, the same range as packaging/contract.py and
 # pkg/configval.
 poll_interval_seconds: 30
+
+# Ask Zalo on your phone for your message history after each new login, like
+# Zalo PC does. Approve the request on the phone. You can also run the
+# `sync-phone` command at any time.
+phone_sync_on_login: true

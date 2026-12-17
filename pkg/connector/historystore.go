@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package connector
+
+import (
+	"context"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"go.mau.fi/util/dbutil"
+
+	"go.mau.fi/mautrix-zalo/pkg/phonesync"
+)
+
+// historyStore keeps messages imported from the phone so the bridge can
+// backfill them in pages (forward on room creation, backward through the
+// backfill queue) without asking the phone again.
+type historyStore struct {
+	db *dbutil.Database
+}
+
+// historyRow is one stored phone message.
+type historyRow struct {
+	ChatID    string
+	MsgID     string
+	SenderID  string
+	FromSelf  bool
+	Timestamp int64
+	Kind      string
+	Text      string
+	MediaURL  string
+	FileName  string
+}
+
+const historySchema = `
+CREATE TABLE IF NOT EXISTS zalo_phone_history (
+	login_id  TEXT    NOT NULL,
+	chat_id   TEXT    NOT NULL,
+	msg_id    TEXT    NOT NULL,
+	sender_id TEXT    NOT NULL,
+	from_self BOOLEAN NOT NULL,
+	ts        BIGINT  NOT NULL,
+	kind      TEXT    NOT NULL,
+	text      TEXT    NOT NULL,
+	media_url TEXT    NOT NULL,
+	file_name TEXT    NOT NULL,
+	PRIMARY KEY (login_id, chat_id, msg_id)
+)`
+
+const historyIndex = `CREATE INDEX IF NOT EXISTS zalo_phone_history_ts_idx ON zalo_phone_history (login_id, chat_id, ts)`
+
+func newHistoryStore(ctx context.Context, db *dbutil.Database) (*historyStore, error) {
+	if db == nil {
+		return nil, fmt.Errorf("zalo: no database for phone history")
+	}
+	if _, err := db.Exec(ctx, historySchema); err != nil {
+		return nil, fmt.Errorf("zalo: create phone history table: %w", err)
+	}
+	if _, err := db.Exec(ctx, historyIndex); err != nil {
+		return nil, fmt.Errorf("zalo: create phone history index: %w", err)
+	}
+	return &historyStore{db: db}, nil
+}
+
+// Insert stores messages, ignoring ones already present. It returns how many
+// rows were new.
+func (h *historyStore) Insert(ctx context.Context, loginID string, msgs []phonesync.SyncedMessage) (int, error) {
+	if h == nil || len(msgs) == 0 {
+		return 0, nil
+	}
+	added := 0
+	err := h.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		for _, m := range msgs {
+			res, err := h.db.Exec(ctx, `
+				INSERT INTO zalo_phone_history (login_id, chat_id, msg_id, sender_id, from_self, ts, kind, text, media_url, file_name)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+				ON CONFLICT (login_id, chat_id, msg_id) DO NOTHING`,
+				loginID, m.ThreadID, m.MsgID, m.SenderID, m.FromSelf, m.Timestamp, m.Kind, m.Text, m.MediaURL, m.FileName)
+			if err != nil {
+				return err
+			}
+			if n, err := res.RowsAffected(); err == nil {
+				added += int(n)
+			}
+		}
+		return nil
+	})
+	return added, err
+}
+
+// MaxTimestamp returns the newest stored timestamp for a chat, or 0.
+func (h *historyStore) MaxTimestamp(ctx context.Context, loginID, chatID string) int64 {
+	if h == nil {
+		return 0
+	}
+	var ts *int64
+	if err := h.db.QueryRow(ctx, `SELECT MAX(ts) FROM zalo_phone_history WHERE login_id=$1 AND chat_id=$2`, loginID, chatID).Scan(&ts); err != nil || ts == nil {
+		return 0
+	}
+	return *ts
+}
+
+// Newer returns up to limit messages strictly newer than afterTS, oldest
+// first. When more than limit exist, the newest ones are returned, matching
+// forward backfill which should end at the present.
+func (h *historyStore) Newer(ctx context.Context, loginID, chatID string, afterTS int64, limit int) ([]historyRow, error) {
+	if h == nil {
+		return nil, nil
+	}
+	rows, err := h.db.Query(ctx, `
+		SELECT chat_id, msg_id, sender_id, from_self, ts, kind, text, media_url, file_name
+		FROM zalo_phone_history WHERE login_id=$1 AND chat_id=$2 AND ts > $3
+		ORDER BY ts DESC, msg_id DESC LIMIT $4`, loginID, chatID, afterTS, limit)
+	if err != nil {
+		return nil, err
+	}
+	out, err := scanHistory(rows)
+	if err != nil {
+		return nil, err
+	}
+	reverse(out)
+	return out, nil
+}
+
+// Older returns up to limit messages before the (ts, msgID) position,
+// oldest first, and whether even older messages remain.
+func (h *historyStore) Older(ctx context.Context, loginID, chatID string, beforeTS int64, beforeID string, limit int) ([]historyRow, bool, error) {
+	if h == nil {
+		return nil, false, nil
+	}
+	rows, err := h.db.Query(ctx, `
+		SELECT chat_id, msg_id, sender_id, from_self, ts, kind, text, media_url, file_name
+		FROM zalo_phone_history WHERE login_id=$1 AND chat_id=$2 AND (ts < $3 OR (ts = $3 AND msg_id < $4))
+		ORDER BY ts DESC, msg_id DESC LIMIT $5`, loginID, chatID, beforeTS, beforeID, limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	out, err := scanHistory(rows)
+	if err != nil {
+		return nil, false, err
+	}
+	more := len(out) > limit
+	if more {
+		out = out[:limit]
+	}
+	reverse(out)
+	return out, more, nil
+}
+
+// HasOlder reports whether any message older than ts is stored.
+func (h *historyStore) HasOlder(ctx context.Context, loginID, chatID string, ts int64, msgID string) bool {
+	_, more, err := h.Older(ctx, loginID, chatID, ts, msgID, 0)
+	return err == nil && more
+}
+
+func scanHistory(rows dbutil.Rows) ([]historyRow, error) {
+	defer rows.Close()
+	var out []historyRow
+	for rows.Next() {
+		var r historyRow
+		if err := rows.Scan(&r.ChatID, &r.MsgID, &r.SenderID, &r.FromSelf, &r.Timestamp, &r.Kind, &r.Text, &r.MediaURL, &r.FileName); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func reverse[T any](s []T) {
+	for i, j := 0, len(s)-1; i < j; i, j = i+1, j-1 {
+		s[i], s[j] = s[j], s[i]
+	}
+}
+
+// historyCursor encodes a backward pagination position as "<ts>:<msgID>".
+func historyCursor(ts int64, msgID string) string {
+	return strconv.FormatInt(ts, 10) + ":" + msgID
+}
+
+func parseHistoryCursor(raw string) (int64, string, bool) {
+	tsText, id, ok := strings.Cut(raw, ":")
+	if !ok {
+		return 0, "", false
+	}
+	ts, err := strconv.ParseInt(tsText, 10, 64)
+	if err != nil || ts <= 0 {
+		return 0, "", false
+	}
+	return ts, id, true
+}

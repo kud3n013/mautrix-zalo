@@ -17,6 +17,15 @@ import (
 	"maunium.net/go/mautrix/event"
 )
 
+func TestOfficialZaloIconEmbedded(t *testing.T) {
+	if len(officialZaloIcon) == 0 {
+		t.Fatal("official Zalo icon was not embedded")
+	}
+	if string(officialZaloIcon[:8]) != "\x89PNG\r\n\x1a\n" {
+		t.Fatalf("embedded icon is not a PNG: %q", officialZaloIcon[:8])
+	}
+}
+
 func TestGetName(t *testing.T) {
 	name := (&ZaloConnector{}).GetName()
 	if name.NetworkID != "zalo" || name.BeeperBridgeType != "zalo" || name.DefaultPort != 29342 || name.DefaultCommandPrefix != "!zalo" {

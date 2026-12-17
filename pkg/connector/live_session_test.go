@@ -75,6 +75,71 @@ func TestLiveSessionBootstrapsCookieAndUsesAuthenticatedRequests(t *testing.T) {
 	_ = secret
 }
 
+func TestListChatsFallsBackFromStaleFriendHost(t *testing.T) {
+	secret := bytes.Repeat([]byte{0x33}, 32)
+	calls := make([]string, 0, 2)
+	session := &liveSession{
+		do: func(ctx context.Context, req netpolicy.Request) (netpolicy.Response, error) {
+			calls = append(calls, req.URL)
+			if strings.Contains(req.URL, "tt-friend-wpa.chat.zalo.me") || strings.Contains(req.URL, "tt-friend-wpa.zaloapp.com") {
+				return netpolicy.Response{StatusCode: 404}, nil
+			}
+			return jsonResponse(map[string]any{"error_code": 0, "data": map[string]any{
+				"friends": []any{map[string]any{"userId": "2002", "displayName": "Bea"}},
+			}}), nil
+		},
+		cookies: map[string]string{SessionCookieName: "sek"},
+		secret:  secret,
+		meta: SessionMetadata{
+			IMEI:       "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee-0123456789abcdef0123456789abcdef",
+			ServiceMap: ServiceMap{Friend: []string{"https://tt-friend-wpa.chat.zalo.me", "https://tt-friend-wpa.zaloapp.com", "https://tt-profile-wpa.chat.zalo.me"}},
+		},
+		account: RemoteAccount{UserID: "1001"},
+		users:   make(map[string]RemoteUser),
+	}
+
+	chats, err := session.ListChats(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chats) != 1 || chats[0].ID != "2002" {
+		t.Fatalf("chats = %+v", chats)
+	}
+	if len(calls) != 3 || !strings.Contains(calls[2], "tt-profile-wpa.chat.zalo.me") {
+		t.Fatalf("calls = %v", calls)
+	}
+}
+
+func TestServiceMapKeepsVerifiedPrimaries(t *testing.T) {
+	got := serviceMapFrom(map[string]any{
+		"zpw_service_map_v3": map[string]any{
+			"friend":       "https://tt-friend-wpa.zaloapp.com",
+			"conversation": "https://tt-convers-wpa.zaloapp.com",
+			"profile":      "https://tt-profile-wpa.zaloapp.com",
+			"group":        "https://tt-group-wpa.zaloapp.com",
+		},
+	})
+	want := map[string]string{
+		"friend":       "https://tt-friend-wpa.chat.zalo.me",
+		"conversation": "https://tt-convers-wpa.chat.zalo.me",
+		"profile":      "https://tt-profile-wpa.chat.zalo.me",
+		"group":        "https://tt-group-wpa.chat.zalo.me",
+	}
+	for name, actual := range map[string][]string{
+		"friend":       got.Friend,
+		"conversation": got.Conversation,
+		"profile":      got.Profile,
+		"group":        got.Group,
+	} {
+		if len(actual) == 0 || actual[0] != want[name] {
+			t.Fatalf("%s primary = %v, want %s first", name, actual, want[name])
+		}
+	}
+	if !containsString(got.Friend, "https://tt-profile-wpa.chat.zalo.me") {
+		t.Fatalf("friend candidates = %v, want profile fallback", got.Friend)
+	}
+}
+
 func TestStringSliceAcceptsZaloServiceMapShapes(t *testing.T) {
 	if got := stringSlice("https://example.zaloapp.com/"); len(got) != 1 || got[0] != "https://example.zaloapp.com" {
 		t.Fatalf("string shape = %#v", got)

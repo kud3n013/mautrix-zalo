@@ -25,6 +25,11 @@ import (
 
 const zaloUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) ZaloPC/26.12.10 Chrome/122.0.0.0 Electron/29.0.0 Safari/537.36"
 
+const (
+	defaultFriendServiceHost  = "https://tt-friend-wpa.chat.zalo.me"
+	defaultProfileServiceHost = "https://tt-profile-wpa.chat.zalo.me"
+)
+
 type liveDoFunc func(context.Context, netpolicy.Request) (netpolicy.Response, error)
 
 // liveSession is the smallest useful Zalo PC client: it bootstraps a cookie
@@ -317,16 +322,33 @@ func (s *liveSession) encryptedRequest(ctx context.Context, method, host, path s
 
 func (s *liveSession) ListChats(ctx context.Context) ([]RemoteChat, error) {
 	s.mu.RLock()
-	host := firstOr(s.meta.ServiceMap.Friend, "https://tt-friend-wpa.chat.zalo.me")
+	hosts := append([]string(nil), s.meta.ServiceMap.Friend...)
 	self := s.account
 	s.mu.RUnlock()
+	if len(hosts) == 0 {
+		hosts = []string{defaultFriendServiceHost}
+	} else if !containsString(hosts, defaultFriendServiceHost) {
+		hosts = append(hosts, defaultFriendServiceHost)
+	}
 	payload := map[string]any{"incInvalid": 1, "page": 1, "count": 20000, "avatar_size": 160, "actiontime": 0}
 	s.mu.RLock()
 	payload["imei"] = s.meta.IMEI
 	s.mu.RUnlock()
-	response, err := s.encryptedRequest(ctx, "GET", host, "/api/social/friend/getfriends", payload)
-	if err != nil {
-		return nil, err
+	var response map[string]any
+	var lastErr error
+	for _, host := range hosts {
+		candidateResponse, err := s.encryptedRequest(ctx, "GET", host, "/api/social/friend/getfriends", payload)
+		if err == nil {
+			response = candidateResponse
+			break
+		}
+		lastErr = err
+		if !strings.Contains(err.Error(), "HTTP 404") {
+			break
+		}
+	}
+	if response == nil {
+		return nil, lastErr
 	}
 	if code := responseCode(response); code != 0 {
 		return nil, fmt.Errorf("zalo: getfriends error %d: %s", code, responseMessage(response))
@@ -493,7 +515,7 @@ func (s *liveSession) Poll(ctx context.Context) ([]RemoteMessage, error) {
 
 func serviceMapFrom(data map[string]any) ServiceMap {
 	result := ServiceMap{
-		Chat: []string{transport.SMSStaleHost}, Friend: []string{"https://tt-friend-wpa.chat.zalo.me"}, Conversation: []string{"https://tt-convers-wpa.chat.zalo.me"}, Profile: []string{"https://tt-profile-wpa.chat.zalo.me"}, Group: []string{"https://tt-group-wpa.chat.zalo.me"},
+		Chat: []string{"https://tt-chat3-wpa.chat.zalo.me"}, Friend: []string{defaultFriendServiceHost}, Conversation: []string{"https://tt-convers-wpa.chat.zalo.me"}, Profile: []string{defaultProfileServiceHost}, Group: []string{"https://tt-group-wpa.chat.zalo.me"},
 		File: []string{"https://tt-files-wpa.chat.zalo.me"}, Sticker: []string{"https://tt-sticker-wpa.chat.zalo.me"}, Label: []string{"https://label-wpa.chat.zalo.me"}, VoiceCall: []string{"https://voicecall-wpa.chat.zalo.me"}, ZWID: []string{"https://zwid.api.zalo.me"}, SyncAction: []string{"https://syncaction-wpa.chat.zalo.me"}, Auth: []string{transport.AuthHost}, WPAChat: []string{transport.WPAChatHost}, WS: transport.DefaultWebsocketHosts(),
 	}
 	mapValue, ok := data["zpw_service_map_v3"].(map[string]any)
@@ -504,8 +526,10 @@ func serviceMapFrom(data map[string]any) ServiceMap {
 		return result
 	}
 	set := func(dst *[]string, key string) {
-		if values := stringSlice(mapValue[key]); len(values) > 0 {
-			*dst = values
+		for _, value := range stringSlice(mapValue[key]) {
+			if !containsString(*dst, value) {
+				*dst = append(*dst, value)
+			}
 		}
 	}
 	set(&result.Chat, "chat")
@@ -520,12 +544,24 @@ func serviceMapFrom(data map[string]any) ServiceMap {
 	set(&result.CloudMessage, "group_cloud_message")
 	set(&result.ZWID, "zwid")
 	set(&result.SyncAction, "sync_action")
+	if !containsString(result.Friend, defaultProfileServiceHost) {
+		result.Friend = append(result.Friend, defaultProfileServiceHost)
+	}
 	// zpw_chts_new is the long-poll/websocket service, not the REST chat
 	// endpoint. Keep result.Chat sourced from the service map's chat key.
 	if values := stringSlice(data["zpw_ws"]); len(values) > 0 {
 		result.WS = values
 	}
 	return result
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func responseItems(data map[string]any, keys ...string) []map[string]any {

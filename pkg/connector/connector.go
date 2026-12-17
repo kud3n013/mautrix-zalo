@@ -8,11 +8,20 @@ package connector
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/id"
 )
+
+// officialZaloIcon is the 96x96 PNG favicon served by https://zalo.me.
+// It is uploaded to Matrix at startup so network and management-room avatars
+// use an mxc:// URI as required by the Matrix room state spec.
+//
+//go:embed assets/zalo-official-favicon.png
+var officialZaloIcon []byte
 
 // ZaloConnector is the bridge-wide NetworkConnector.
 // OpenSession is optional. Nil means UnimplementedSessionOpener.
@@ -20,6 +29,7 @@ type ZaloConnector struct {
 	Bridge      *bridgev2.Bridge
 	Config      Config
 	OpenSession SessionOpener
+	networkIcon id.ContentURIString
 }
 
 var (
@@ -32,8 +42,8 @@ func (z *ZaloConnector) GetName() bridgev2.BridgeName {
 	return bridgev2.BridgeName{
 		DisplayName: "Zalo",
 		// chat.zalo.me is the web origin named in the protocol study.
-		// No MXC is set: this repo has not uploaded a network icon.
 		NetworkURL:           "https://chat.zalo.me",
+		NetworkIcon:          z.networkIcon,
 		NetworkID:            "zalo",
 		BeeperBridgeType:     "zalo",
 		DefaultPort:          29342,
@@ -46,6 +56,15 @@ func (z *ZaloConnector) Init(bridge *bridgev2.Bridge) {
 }
 
 func (z *ZaloConnector) Start(ctx context.Context) error {
+	if z == nil || z.Bridge == nil || z.Bridge.Bot == nil {
+		return nil
+	}
+	icon, _, err := z.Bridge.Bot.UploadMedia(ctx, "", officialZaloIcon, "zalo.png", "image/png")
+	if err != nil {
+		z.Bridge.Log.Warn().Err(err).Msg("Failed to upload official Zalo network icon")
+		return nil
+	}
+	z.networkIcon = icon
 	return nil
 }
 

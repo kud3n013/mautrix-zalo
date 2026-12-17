@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -87,6 +88,13 @@ func (c *ZaloClient) Connect(ctx context.Context) {
 			c.login.QueueRemoteEvent(evt)
 		}
 		c.startPoller()
+	}
+	if state.StateEvent != status.StateConnected && state.Message != "" {
+		message := state.Message
+		if query := strings.IndexByte(message, '?'); query >= 0 {
+			message = message[:query]
+		}
+		zerolog.Ctx(ctx).Warn().Str("error", message).Msg("Zalo connection failed")
 	}
 	c.sendState(state)
 }

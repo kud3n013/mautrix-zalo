@@ -131,6 +131,7 @@ func (l *CookieLogin) SubmitCookies(ctx context.Context, cookies map[string]stri
 	if err != nil {
 		return nil, err
 	}
+	connectNewLogin(ul.Bridge.BackgroundCtx, ul.Client)
 	name := account.DisplayName
 	if name == "" {
 		name = account.UserID

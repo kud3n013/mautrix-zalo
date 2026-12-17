@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 
 package netpolicy
 
@@ -71,6 +71,28 @@ func TestLoopbackNamesAndMetadataRejected(t *testing.T) {
 	}
 	if called {
 		t.Fatal("dial hook was called")
+	}
+}
+
+func TestZaloDialAllowedOnlyForTrustedHTTPS(t *testing.T) {
+	var got string
+	p := Policy{
+		AllowZalo: true,
+		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			got = addr
+			return nil, errors.New("stopped after allow")
+		},
+	}
+	_, err := p.DialContext(context.Background(), "tcp", "wpa.zaloapp.com:443")
+	if err == nil || got != "wpa.zaloapp.com:443" {
+		t.Fatalf("trusted host got %q err %v", got, err)
+	}
+	for _, addr := range []string{"wpa.zaloapp.com:80", "example.com:443", "127.0.0.1:80"} {
+		got = ""
+		_, err = p.DialContext(context.Background(), "tcp", addr)
+		if err == nil || got != "" {
+			t.Fatalf("unexpected allow for %s: got %q err %v", addr, got, err)
+		}
 	}
 }
 

@@ -1,17 +1,4 @@
-// mautrix-zalo - A Matrix-Zalo puppeting bridge.
-//
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
-//
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// SPDX-License-Identifier: Apache-2.0
 
 package connector
 
@@ -19,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -31,8 +19,9 @@ import (
 const (
 	// StateErrorUnimplemented is sent when no Zalo session client is configured.
 	StateErrorUnimplemented status.BridgeStateErrorCode = "zalo-network-unimplemented"
-	// StateErrorSessionMissing is sent when a stored login has no zpw_sek cookie.
-	StateErrorSessionMissing status.BridgeStateErrorCode = "zalo-session-missing"
+	// StateErrorSessionIncomplete is sent when stored credentials are not a full
+	// session. A cookie alone cannot open an encrypted session.
+	StateErrorSessionIncomplete status.BridgeStateErrorCode = "zalo-session-incomplete"
 	// StateErrorNotReady is sent when chats were listed but cannot be queued.
 	StateErrorNotReady status.BridgeStateErrorCode = "zalo-bridge-not-ready"
 	// StateErrorNetwork is sent for any other session-client failure.
@@ -41,20 +30,22 @@ const (
 
 func init() {
 	status.BridgeStateHumanErrors[StateErrorUnimplemented] = "Zalo network client is not implemented"
-	status.BridgeStateHumanErrors[StateErrorSessionMissing] = "Zalo session cookie is missing"
+	status.BridgeStateHumanErrors[StateErrorSessionIncomplete] = "Stored Zalo session is incomplete"
 	status.BridgeStateHumanErrors[StateErrorNotReady] = "Bridge event queue is not available"
 	status.BridgeStateHumanErrors[StateErrorNetwork] = "Zalo session client returned an error"
 }
 
-// ZaloClient is one remote login's NetworkAPI.
-// A nil session means the Zalo client is absent. Methods then return ErrNotImplemented
-// instead of reporting the bridge connected.
+// ZaloClient is one remote login's NetworkAPI. A nil session means the
+// session opener failed or is absent; methods then avoid claiming connectivity.
 type ZaloClient struct {
 	connector    *ZaloConnector
 	login        *bridgev2.UserLogin
 	meta         *UserLoginMetadata
 	session      Session
 	remoteUserID networkid.UserID
+	pollCancel   context.CancelFunc
+	pollMu       sync.Mutex
+	seenMessages map[string]struct{}
 }
 
 var (
@@ -95,6 +86,7 @@ func (c *ZaloClient) Connect(ctx context.Context) {
 		for _, evt := range events {
 			c.login.QueueRemoteEvent(evt)
 		}
+		c.startPoller()
 	}
 	c.sendState(state)
 }
@@ -113,12 +105,14 @@ func (c *ZaloClient) sendState(state status.BridgeState) {
 // connectOutcome decides the bridge state without queueing Matrix events.
 // StateConnected is returned only after a session client listed chats.
 func (c *ZaloClient) connectOutcome(ctx context.Context) ([]*simplevent.ChatResync, status.BridgeState) {
-	if c == nil || c.meta == nil || c.meta.Cookies[SessionCookieName] == "" {
-		return nil, status.BridgeState{
-			StateEvent: status.StateBadCredentials,
-			Error:      StateErrorSessionMissing,
-			Message:    "stored Zalo session has no zpw_sek cookie",
-		}
+	if c == nil || c.meta == nil || c.meta.SessionMetadata == nil {
+		return nil, status.BridgeState{StateEvent: status.StateBadCredentials, Error: StateErrorSessionIncomplete, Message: "stored Zalo session has no metadata"}
+	}
+	if err := c.meta.SessionMetadata.Validate(); err != nil {
+		return nil, status.BridgeState{StateEvent: status.StateBadCredentials, Error: StateErrorSessionIncomplete, Message: "stored Zalo session is incomplete"}
+	}
+	if c.meta.Cookies[SessionCookieName] != c.meta.SessionMetadata.ZpwSek {
+		return nil, status.BridgeState{StateEvent: status.StateBadCredentials, Error: StateErrorSessionIncomplete, Message: "stored Zalo session cookie does not match metadata"}
 	}
 	opener := UnimplementedSessionOpener
 	if c.connector != nil {
@@ -171,7 +165,17 @@ func stateForErr(err error) status.BridgeState {
 	}
 }
 
-func (c *ZaloClient) Disconnect() {}
+func (c *ZaloClient) Disconnect() {
+	if c == nil {
+		return
+	}
+	c.pollMu.Lock()
+	if c.pollCancel != nil {
+		c.pollCancel()
+		c.pollCancel = nil
+	}
+	c.pollMu.Unlock()
+}
 
 func (c *ZaloClient) IsLoggedIn() bool {
 	return c != nil && c.session != nil && c.remoteUserID != ""
@@ -181,6 +185,7 @@ func (c *ZaloClient) LogoutRemote(ctx context.Context) {
 	if c == nil || c.session == nil {
 		return
 	}
+	c.Disconnect()
 	err := c.session.Logout(ctx)
 	if err != nil && !errors.Is(err, ErrNotImplemented) {
 		zerolog.Ctx(ctx).Err(err).Msg("Zalo logout failed")

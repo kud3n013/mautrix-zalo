@@ -1,17 +1,4 @@
-// mautrix-zalo - A Matrix-Zalo puppeting bridge.
-//
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
-//
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// SPDX-License-Identifier: Apache-2.0
 
 package connector
 
@@ -41,9 +28,10 @@ func (z *ZaloConnector) GetDBMetaTypes() database.MetaTypes {
 // UserLoginMetadata is the session stored on a framework user login.
 // Cookies are not a config setting and are not sent by this package.
 type UserLoginMetadata struct {
-	Cookies     map[string]string `json:"cookies,omitempty"`
-	UserID      string            `json:"user_id,omitempty"`
-	DisplayName string            `json:"display_name,omitempty"`
+	Cookies         map[string]string `json:"cookies,omitempty"`
+	UserID          string            `json:"user_id,omitempty"`
+	DisplayName     string            `json:"display_name,omitempty"`
+	SessionMetadata *SessionMetadata  `json:"session_metadata,omitempty"`
 }
 
 var _ database.MetaMerger = (*UserLoginMetadata)(nil)
@@ -53,6 +41,12 @@ func (m *UserLoginMetadata) CopyFrom(other any) {
 	m.Cookies = cloneCookies(updated.Cookies)
 	m.UserID = updated.UserID
 	m.DisplayName = updated.DisplayName
+	if updated.SessionMetadata != nil {
+		copy := updated.SessionMetadata.clone()
+		m.SessionMetadata = &copy
+	} else {
+		m.SessionMetadata = nil
+	}
 }
 
 // PortalMetadata records the chat kind the session client reported.

@@ -1,24 +1,9 @@
-// mautrix-zalo - A Matrix-Zalo puppeting bridge.
-//
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
-//
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// SPDX-License-Identifier: Apache-2.0
 
 // Package connector is the mautrix bridgev2 adapter for Zalo.
-// It implements the Matrix-facing interfaces and refuses every operation that
-// would require a Zalo endpoint. Plug a real client in via ZaloConnector.OpenSession.
-// pkg/zalolib is a separate protocol boundary and is not imported here.
-// The open zalo-for-linux tree has no chat transport, so the default opener
-// stays unimplemented.
+// It implements the Matrix-facing interfaces and accepts a SessionOpener so
+// protocol clients can be tested independently from the Matrix adapter.
+// pkg/zalolib contains the shared crypto and transport primitives.
 package connector
 
 import (
@@ -68,8 +53,8 @@ func (z *ZaloConnector) ValidateConfig() error {
 	if z.Config.DisplaynameTemplate == "" {
 		return fmt.Errorf("network.displayname_template is required")
 	}
-	// 5..3600 matches packaging/contract.py and pkg/configval. The value is
-	// reserved: this process does not poll.
+	// 5..3600 matches packaging/contract.py and pkg/configval. The live
+	// connector uses this value for direct-message polling.
 	if z.Config.PollIntervalSeconds < 5 || z.Config.PollIntervalSeconds > 3600 {
 		return fmt.Errorf("network.poll_interval_seconds must be 5..3600")
 	}

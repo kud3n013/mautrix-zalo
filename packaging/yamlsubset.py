@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 """YAML subset parser for bbctl bridgev2 configs.
 
 The subset is what `bbctl config --type bridgev2` emits and what the network

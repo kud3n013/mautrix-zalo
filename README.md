@@ -1,20 +1,20 @@
 # mautrix-zalo
 
-Self-hosted Zalo bridge skeleton for a Beeper account. One foreground `mautrix-zalo` process dials hungryserv over the appservice websocket. Beeper does not dial this process, and there is no public address. The process does not dial Zalo.
+Self-hosted Zalo bridge for a Beeper account. One foreground `mautrix-zalo` process dials hungryserv over the appservice websocket and, after a cookie login, Zalo's HTTPS API. Beeper does not dial this process, and there is no public address.
 
 ## What is implemented
 
 - Go module `go.mau.fi/mautrix-zalo`.
-- Matrix bridgev2 skeleton in `cmd/mautrix-zalo` and `pkg/connector`: config upgrader, cookie login step for `zpw_sek`, portal and ghost metadata, direct-chat id mapping. The default session opener returns `FI.MAU.ZALO.NETWORK_NOT_IMPLEMENTED` and does not store a login. There is no Zalo HTTP client and no poll loop.
+- Matrix bridgev2 connector in `cmd/mautrix-zalo` and `pkg/connector`: config upgrader, cookie login step for `zpw_sek`, authenticated Zalo PC API session bootstrap, direct-chat portals, text send, recent-message polling, and portal/ghost metadata.
 - `pkg/zalolib`: local model of what the open `zalo-for-linux` tree actually contains (session-record checks, the `zpw_sek` cookie and the SHA-256 offline-cache key, session error classes, message identity, redaction, BinNet tag numbers). `Connect`, `Login`, `Send`, `FetchEvents`, and `DownloadMedia` return `ErrProtocolUnavailable`. That package does not dial the network and does not import mautrix.
 - Safeguards: `pkg/netpolicy` denies every dial unless a test opts into numeric loopback; `pkg/redact` strips credentials from logs; `pkg/configval` rejects protocol URLs and cookies in YAML; `pkg/sessionstore` keeps opaque checkpoints at mode 0600; `pkg/schemacheck` refuses framework table names in child SQL. Only `pkg/netpolicy` may import `net/http`.
 - Operator packaging: bbctl bridgev2 config shape, merge and check scripts, Docker entrypoint, systemd unit. The Python helpers check and edit YAML. They do not speak Zalo.
 
 ## What is blocked
 
-The open `zalo-for-linux` repo is an Electron shell. It does not contain chat HTTP paths, socket frames, or a login exchange. This repository does not invent those. Not implemented: live messaging, polling, history, media, groups, reactions, calls, and any endpoint that is not in that tree.
+The open `zalo-for-linux` repo is an Electron shell, so the live client was implemented from the official Zalo PC package's observed API contract and the independent ctdozlite protocol study. The supported path is cookie login, `getLoginInfo`, direct-chat discovery, direct text send, and recent-message polling. Groups, media, reactions, calls, and binary websocket sync remain out of scope. Read receipt submission is also not implemented.
 
-`poll_interval_seconds` is reserved. The connector, `pkg/configval`, and the packaging checker all require an integer from 5 to 3600. None of them start a poller. `pkg/connector` does not call `pkg/zalolib`. A future session client has to be a real capture installed with `ZaloConnector.OpenSession`. Until then the bridge cannot log in or send.
+`poll_interval_seconds` is the live poller interval. The connector and packaging checker require an integer from 5 to 3600. The first poll establishes a baseline; later direct-chat messages are queued as Matrix events.
 
 The binary is not started by bbctl.
 
@@ -22,14 +22,14 @@ The binary is not started by bbctl.
 
 Not affiliated with Beeper, Zalo, or VNG. An unofficial client can break or violate Zalo's terms; that risk stays with the operator. Beeper does not support self-hosted bridges in the normal support channel. The room is [#self-hosting:beeper.com](https://matrix.to/#/#self-hosting:beeper.com).
 
-License: AGPL-3.0-or-later (`LICENSE`).
+License: Apache-2.0 (`LICENSE`).
 
 ## Limitations
 
 - One Beeper user and one Zalo login. Relay is off. Permissions name that one user and nobody else.
 - The Beeper chat-networks screen has no Zalo row. There are no spaces and no "start chat" entry. Setup is a DM to `@sh-zalobot:beeper.local`. Open a portal with the bot's `pm` command.
 - `bridgeType` stored by `bbctl config` is `bridgev2`, not `zalo`. A missing Zalo icon is not a failed registration.
-- Text send is not implemented. Do not expect media, stickers, reactions, typing, presence, or calls. Zalo end-to-end encrypted chats are unsupported until a separate protocol spike says otherwise.
+- Direct text send and recent-message polling are implemented. Do not expect media, stickers, reactions, typing, presence, read receipts, groups, or calls. Zalo end-to-end encrypted chats are unsupported until a separate protocol spike says otherwise.
 - Groups are out of scope unless that spike already listed them.
 - `encryption.require` stays true. The bridge must consume to-device events and device lists on the appservice transaction. Do not point this config at Synapse. hungryserv does not implement the full Matrix client-server API. `encryption.appservice: true` is not a Synapse setting.
 - hungryserv allows one websocket per registration. A second connection, including `bbctl proxy`, gets close `4001` `conn_replaced` and one side dies. Do not run `bbctl proxy`.
@@ -159,11 +159,11 @@ Immediately after `bbctl config`, `bbctl whoami` shows `sh-zalo` self-hosted, `b
 | `STARTING` | `bbctl config` just registered the bridge (`SELF_HOST_REGISTERED`). Also a process that is still coming up. |
 | `UNCONFIGURED` | Process is connected and there is no Zalo login yet. This is the healthy idle state. |
 | `CONNECTING` | A login is in progress. |
-| `CONNECTED` | Would mean a session client listed chats. This build has no session client, so it does not reach this state. |
-| `BACKFILLING` | Would mean history catch-up. There is no history client. |
-| `TRANSIENT_DISCONNECT` | Would mean a temporary remote failure. There is no remote session. |
-| `BAD_CREDENTIALS` | Stored login has no `zpw_sek`. This build cannot ask Zalo whether a cookie is valid. |
-| `UNKNOWN_ERROR` | The default opener returns not-implemented, or a session client returned another error. Not proof that Zalo rejected anything. |
+| `CONNECTED` | The live session bootstrapped successfully and the bridge is serving the account. |
+| `BACKFILLING` | Reserved for history catch-up; current startup establishes chat state without a full historical backfill. |
+| `TRANSIENT_DISCONNECT` | A temporary Zalo or hungryserv connection failure. |
+| `BAD_CREDENTIALS` | Zalo rejected the stored `zpw_sek` cookie or the login metadata is invalid. |
+| `UNKNOWN_ERROR` | The session client returned an unexpected error. Not proof that Zalo rejected anything. |
 | `LOGGED_OUT` | The Matrix user logged the network out. |
 | `RUNNING` | What a bare `bbctl register` posts. Not the steady state for this bridge. |
 | `BRIDGE_UNREACHABLE` | Beeper cannot see the bridge process. |
@@ -172,7 +172,7 @@ Immediately after `bbctl config`, `bbctl whoami` shows `sh-zalo` self-hosted, `b
 
 One websocket to hungryserv. Do not also run `bbctl proxy` "to check the connection". The proxy would announce `UNCONFIGURED` and then lose the socket to `conn_replaced`, and it cannot clear that state for you.
 
-Logs: stdout at debug, pretty-colored, plus `./logs/bridge.log` as JSON (100 MB, 10 backups, no compression). Do not log the config. A Matrix websocket line in that log means the process reached hungryserv. It does not mean a Zalo session exists. This build does not move from `UNCONFIGURED` to `CONNECTED`.
+Logs: stdout at debug, pretty-colored, plus `./logs/bridge.log` as JSON (100 MB, 10 backups, no compression). Do not log the config. A Matrix websocket line means the process reached hungryserv; a Zalo session login is confirmed separately by the connector state and its session errors.
 
 Provisioning debug routes are enabled because the bbctl template turns them on. They are on port 4000, which you do not publish. The v1 setup UI is the bot DM, not the provisioning API and not the Beeper chat-networks dialog.
 

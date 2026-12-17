@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 
 // Package netpolicy is the default HTTP policy for tests and for any bridge
 // code that has not been given a protocol transport.
@@ -10,12 +10,14 @@
 package netpolicy
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -33,6 +35,9 @@ type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 type Policy struct {
 	// AllowLoopback permits TCP to 127.0.0.1 and ::1 only.
 	AllowLoopback bool
+	// AllowZalo permits HTTPS requests to official Zalo-owned domains only.
+	// It is disabled by default; the live connector opts in explicitly.
+	AllowZalo bool
 	// Dial, when set, is called only after an address is allowed. Tests use it
 	// to prove forbidden addresses never reach a real dial.
 	Dial DialFunc
@@ -41,7 +46,7 @@ type Policy struct {
 // DialContext dials if the policy allows addr. Forbidden addresses return
 // before Dial or the standard library dialer is called.
 func (p Policy) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	if !p.AllowLoopback {
+	if !p.AllowLoopback && !p.AllowZalo {
 		return nil, ErrDisabled
 	}
 	if network != "tcp" && network != "tcp4" && network != "tcp6" {
@@ -54,8 +59,10 @@ func (p Policy) DialContext(ctx context.Context, network, addr string) (net.Conn
 	if port == "" {
 		return nil, fmt.Errorf("%w: missing port", ErrURLRejected)
 	}
-	if !exactLoopback(host) {
-		return nil, fmt.Errorf("%w: %s is not loopback", ErrDisabled, host)
+	loopbackAllowed := p.AllowLoopback && exactLoopback(host)
+	zaloAllowed := p.AllowZalo && trustedZaloHost(host) && port == "443"
+	if !loopbackAllowed && !zaloAllowed {
+		return nil, fmt.Errorf("%w: %s", ErrDisabled, host)
 	}
 	if p.Dial != nil {
 		return p.Dial(ctx, network, addr)
@@ -141,10 +148,75 @@ func (p Policy) checkRequest(r *http.Request) error {
 	if p.AllowLoopback && exactLoopback(host) {
 		return nil
 	}
+	if p.AllowZalo && trustedZaloHost(host) {
+		if r.URL.Scheme != "https" {
+			return fmt.Errorf("%w: Zalo requires HTTPS", ErrURLRejected)
+		}
+		if port := r.URL.Port(); port != "" && port != "443" {
+			return fmt.Errorf("%w: Zalo port %q", ErrURLRejected, port)
+		}
+		return nil
+	}
 	if host == "" {
 		return fmt.Errorf("%w: missing host", ErrURLRejected)
 	}
 	return fmt.Errorf("%w: %s", ErrDisabled, host)
+}
+
+func trustedZaloHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "" || net.ParseIP(host) != nil || strings.Contains(host, "..") {
+		return false
+	}
+	for _, suffix := range []string{"zalo.me", "zaloapp.com", "zdn.vn", "zadn.vn"} {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+// Request is the transport-neutral request accepted by Do. It keeps live
+// connector packages from importing net/http directly, preserving the default
+// network guard for the rest of the bridge.
+type Request struct {
+	Method  string
+	URL     string
+	Headers map[string]string
+	Body    []byte
+}
+
+type Response struct {
+	StatusCode int
+	Headers    map[string][]string
+	Body       []byte
+}
+
+func (p Policy) Do(ctx context.Context, req Request) (Response, error) {
+	if ctx == nil {
+		return Response{}, fmt.Errorf("%w: nil context", ErrURLRejected)
+	}
+	r, err := http.NewRequestWithContext(ctx, req.Method, req.URL, bytes.NewReader(req.Body))
+	if err != nil {
+		return Response{}, err
+	}
+	for key, value := range req.Headers {
+		r.Header.Set(key, value)
+	}
+	resp, err := p.Client().Do(r)
+	if err != nil {
+		return Response{}, err
+	}
+	defer resp.Body.Close()
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if readErr != nil {
+		return Response{}, readErr
+	}
+	headers := make(map[string][]string, len(resp.Header))
+	for key, values := range resp.Header {
+		headers[key] = append([]string(nil), values...)
+	}
+	return Response{StatusCode: resp.StatusCode, Headers: headers, Body: body}, nil
 }
 
 func hostsEqual(a, b string) bool {

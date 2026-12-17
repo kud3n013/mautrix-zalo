@@ -21,6 +21,9 @@ registration.yaml
 /mautrix-zalo
 /dist/
 
+# Large vendor artifact retained locally; not part of the source distribution.
+ZaloSetup-*.dmg
+
 __pycache__/
 *.pyc
 .venv/

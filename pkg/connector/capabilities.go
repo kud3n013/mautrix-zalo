@@ -1,17 +1,4 @@
-// mautrix-zalo - A Matrix-Zalo puppeting bridge.
-//
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
-//
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// SPDX-License-Identifier: Apache-2.0
 
 package connector
 
@@ -33,9 +20,9 @@ func (z *ZaloConnector) GetBridgeInfoVersion() (info, capabilities int) {
 	return 1, 1
 }
 
-// roomCaps advertises nothing the skeleton can actually deliver.
-// Text length is omitted because no Zalo limit is known. Non-text Matrix
-// messages are rejected in HandleMatrixMessage regardless of these flags.
+// roomCaps advertises only the Matrix features the current HTTP client can
+// deliver. Text is handled by HandleMatrixMessage; rich message types and
+// synchronization features remain rejected.
 var roomCaps = &event.RoomFeatures{
 	ID:                  "fi.mau.zalo.capabilities.2026_12_15",
 	Reply:               event.CapLevelRejected,

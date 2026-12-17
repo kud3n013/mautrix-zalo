@@ -1,17 +1,4 @@
-// mautrix-zalo - A Matrix-Zalo puppeting bridge.
-//
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
-//
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// SPDX-License-Identifier: Apache-2.0
 
 package connector
 
@@ -20,8 +7,8 @@ import (
 	"errors"
 )
 
-// ErrNotImplemented is returned for every Zalo network operation this skeleton
-// cannot perform. It is not a transient network failure.
+// ErrNotImplemented is returned for an operation the current client does not
+// support. It is not a transient network failure.
 var ErrNotImplemented = errors.New("zalo network operation is not implemented")
 
 // ErrUnsupportedChat means the session described a chat this bridge will not
@@ -70,8 +57,9 @@ type RemoteMessage struct {
 	TimestampUnixMillis int64
 }
 
-// Session is the Zalo network client. This package ships no implementation
-// that contacts Zalo. UnimplementedSession returns ErrNotImplemented.
+// Session is the Zalo network client. UnimplementedSession is retained for
+// tests and explicit unsupported configurations; the production command wires
+// the live session opener.
 type Session interface {
 	Account(ctx context.Context) (RemoteAccount, error)
 	ListChats(ctx context.Context) ([]RemoteChat, error)
@@ -87,7 +75,8 @@ type Session interface {
 }
 
 // SessionOpener builds a Session from cookies the login flow collected.
-// The default opener ignores the cookies and returns ErrNotImplemented.
+// The production opener turns the collected cookie into an authenticated
+// session. UnimplementedSessionOpener remains available for tests.
 type SessionOpener func(ctx context.Context, cookies map[string]string) (Session, error)
 
 // UnimplementedSession is the explicit stand-in for a missing Zalo client.

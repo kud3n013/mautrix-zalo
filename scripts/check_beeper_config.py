@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 """Check a bbctl --type bridgev2 config before starting mautrix-zalo.
 
 Prints key names only. It does not print token values.

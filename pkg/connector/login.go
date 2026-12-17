@@ -1,17 +1,4 @@
-// mautrix-zalo - A Matrix-Zalo puppeting bridge.
-//
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
-//
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// SPDX-License-Identifier: Apache-2.0
 
 package connector
 
@@ -34,8 +21,7 @@ const (
 	LoginStepIDComplete = "fi.mau.zalo.complete"
 
 	// SessionCookieName is the HttpOnly cookie the official web app sets after login.
-	// Naming it here is not a chat API. Nothing in this package sends it anywhere
-	// unless a SessionOpener is installed.
+	// The live opener exchanges it for the authenticated API session metadata.
 	SessionCookieName = "zpw_sek"
 )
 
@@ -48,7 +34,7 @@ var ErrLoginMissingSessionCookie = bridgev2.RespError{
 
 var ErrLoginNetworkNotImplemented = bridgev2.RespError{
 	ErrCode:        "FI.MAU.ZALO.NETWORK_NOT_IMPLEMENTED",
-	Err:            "Zalo network client is not implemented; the cookie was not sent anywhere",
+	Err:            "Zalo network client is not configured; the cookie was not sent anywhere",
 	StatusCode:     501,
 	LoginErrorKind: mautrix.LoginErrorKindUnsupported,
 }
@@ -70,8 +56,8 @@ func (z *ZaloConnector) CreateLogin(ctx context.Context, user *bridgev2.User, fl
 	return &CookieLogin{User: user, Main: z}, nil
 }
 
-// CookieLogin is the only login process. It implements LoginProcessCookies and
-// does not perform a network login with the default opener.
+// CookieLogin is the only login process. It submits the zpw_sek cookie to
+// the configured SessionOpener, which is the live Zalo opener in production.
 type CookieLogin struct {
 	User *bridgev2.User
 	Main *ZaloConnector
@@ -128,6 +114,10 @@ func (l *CookieLogin) SubmitCookies(ctx context.Context, cookies map[string]stri
 	row, err := newLoginRow(account, cookies)
 	if err != nil {
 		return nil, err
+	}
+	if provider, ok := session.(interface{ SessionMetadata() SessionMetadata }); ok {
+		meta := provider.SessionMetadata()
+		row.Metadata.(*UserLoginMetadata).SessionMetadata = &meta
 	}
 	if l == nil || l.User == nil {
 		return nil, fmt.Errorf("zalo: login is missing the Matrix user")

@@ -1,10 +1,9 @@
 # Display name for Zalo ghosts. Available variables:
-#   .DisplayName - name returned by the session client. May be empty.
+#   .DisplayName - name returned by the live session client. May be empty.
 #   .UserID - opaque remote user id. Empty until a session client provides one.
-# This process does not contact Zalo. Both values stay empty with the default opener.
 displayname_template: '{{or .DisplayName .UserID}} (Zalo)'
 
-# Reserved. This process does not poll and does not open a Zalo connection.
+# Poll interval for direct-chat recent-message checks.
 # Allowed range is 5..3600, the same range as packaging/contract.py and
-# pkg/configval. The number is not a rate limit and it does not start a loop.
+# pkg/configval.
 poll_interval_seconds: 5

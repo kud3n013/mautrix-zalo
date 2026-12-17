@@ -1,17 +1,4 @@
-// mautrix-zalo - A Matrix-Zalo puppeting bridge.
-//
-// This program is free software: you can redistribute it and/or modify
-// it under the terms of the GNU Affero General Public License as published by
-// the Free Software Foundation, either version 3 of the License, or
-// (at your option) any later version.
-//
-// This program is distributed in the hope that it will be useful,
-// but WITHOUT ANY WARRANTY; without even the implied warranty of
-// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-// GNU Affero General Public License for more details.
-//
-// You should have received a copy of the GNU Affero General Public License
-// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+// SPDX-License-Identifier: Apache-2.0
 
 package connector
 
@@ -210,7 +197,7 @@ func TestBackfillUnsupportedIsExplicit(t *testing.T) {
 func TestConnectDoesNotPretend(t *testing.T) {
 	client := &ZaloClient{
 		connector: &ZaloConnector{},
-		meta:      &UserLoginMetadata{Cookies: map[string]string{SessionCookieName: "sek"}},
+		meta:      fixtureLoginMeta(),
 		login:     &bridgev2.UserLogin{UserLogin: &database.UserLogin{ID: "user-1"}},
 	}
 	events, state := client.connectOutcome(context.Background())
@@ -231,7 +218,7 @@ func TestConnectDoesNotPretend(t *testing.T) {
 		},
 	}
 	client.connector.OpenSession = func(ctx context.Context, cookies map[string]string) (Session, error) {
-		if cookies[SessionCookieName] != "sek" {
+		if cookies[SessionCookieName] != "fixture-sek" {
 			t.Fatalf("cookies = %+v", cookies)
 		}
 		return fake, nil

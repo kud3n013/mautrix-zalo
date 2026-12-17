@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 """Checks for a config produced by ``bbctl config --type bridgev2``."""
 
 from __future__ import annotations

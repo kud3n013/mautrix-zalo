@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: Apache-2.0
 
 // Package modcheck fails if the safeguard packages grow a third-party or
 // network import. The rest of the bridge may import mautrix later; these

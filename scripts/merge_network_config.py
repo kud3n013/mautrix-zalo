@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 """Insert config/network.example.yaml into a bbctl bridgev2 config."""
 
 from __future__ import annotations

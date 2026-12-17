@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-or-later
+# SPDX-License-Identifier: Apache-2.0
 """Packaging contract: bbctl bridgev2 config, docs, and entrypoints."""
 
 from __future__ import annotations
@@ -456,10 +456,10 @@ class OperatorSurfaceTests(unittest.TestCase):
             self.assertEqual(recorded[1:], ["-c", str(config)])
             self.assertTrue((data / "logs").is_dir())
 
-    def test_license_is_agpl(self) -> None:
+    def test_license_is_apache(self) -> None:
         text = (ROOT / "LICENSE").read_text(encoding="utf-8")
-        self.assertIn("GNU AFFERO GENERAL PUBLIC LICENSE", text)
-        self.assertIn("Version 3, 19 November 2007", text)
+        self.assertIn("Apache License", text)
+        self.assertIn("Version 2.0, January 2004", text)
 
 
 def _check_cli(path: Path) -> subprocess.CompletedProcess[str]:

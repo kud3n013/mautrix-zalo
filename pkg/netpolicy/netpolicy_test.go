@@ -79,6 +79,9 @@ func TestZaloDialAllowedOnlyForTrustedHTTPS(t *testing.T) {
 	p := Policy{
 		AllowZalo: true,
 		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if network != "tcp4" {
+				t.Fatalf("trusted Zalo dial network = %q, want tcp4", network)
+			}
 			got = addr
 			return nil, errors.New("stopped after allow")
 		},

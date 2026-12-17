@@ -64,6 +64,12 @@ func (p Policy) DialContext(ctx context.Context, network, addr string) (net.Conn
 	if !loopbackAllowed && !zaloAllowed {
 		return nil, fmt.Errorf("%w: %s", ErrDisabled, host)
 	}
+	if zaloAllowed {
+		// The host has both A and AAAA records, but this machine's IPv6 path
+		// intermittently resets Zalo TLS connections. Prefer the stable IPv4
+		// path for the live bridge; loopback tests retain their requested network.
+		network = "tcp4"
+	}
 	if p.Dial != nil {
 		return p.Dial(ctx, network, addr)
 	}

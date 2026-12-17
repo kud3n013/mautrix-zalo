@@ -31,13 +31,14 @@ func (c *ZaloClient) startPoller() {
 	ctx, cancel := context.WithCancel(context.Background())
 	c.pollCancel = cancel
 	c.seenMessages = make(map[string]struct{})
+	c.baselineReady = false
 	c.pollMu.Unlock()
 	interval := 15 * time.Second
 	if c.connector != nil && c.connector.Config.PollIntervalSeconds >= 5 {
 		interval = time.Duration(c.connector.Config.PollIntervalSeconds) * time.Second
 	}
 	go func() {
-		c.pollOnce(ctx, poller, true)
+		c.pollOnce(ctx, poller)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -45,20 +46,22 @@ func (c *ZaloClient) startPoller() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				c.pollOnce(ctx, poller, false)
+				c.pollOnce(ctx, poller)
 			}
 		}
 	}()
 }
 
-func (c *ZaloClient) pollOnce(ctx context.Context, poller sessionPoller, baseline bool) {
+func (c *ZaloClient) pollOnce(ctx context.Context, poller sessionPoller) {
 	messages, err := poller.Poll(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Msg("Zalo message poll failed")
 		}
-		return
 	}
+	c.pollMu.Lock()
+	baseline := !c.baselineReady
+	c.pollMu.Unlock()
 	for _, msg := range messages {
 		key := msg.ChatID + "\x00" + msg.ID
 		c.pollMu.Lock()
@@ -74,6 +77,11 @@ func (c *ZaloClient) pollOnce(ctx context.Context, poller sessionPoller, baselin
 			continue
 		}
 		c.login.QueueRemoteEvent(event)
+	}
+	if err == nil {
+		c.pollMu.Lock()
+		c.baselineReady = true
+		c.pollMu.Unlock()
 	}
 }
 
@@ -100,11 +108,12 @@ func (c *ZaloClient) remoteMessageEvent(msg RemoteMessage) (*simplevent.PreConve
 	}
 	return &simplevent.PreConvertedMessage{
 		EventMeta: simplevent.EventMeta{
-			Type:        bridgev2.RemoteEventMessage,
-			PortalKey:   portalKey,
-			Sender:      sender,
-			Timestamp:   sentAt,
-			StreamOrder: sentAt.UnixMilli(),
+			Type:         bridgev2.RemoteEventMessage,
+			PortalKey:    portalKey,
+			CreatePortal: true,
+			Sender:       sender,
+			Timestamp:    sentAt,
+			StreamOrder:  sentAt.UnixMilli(),
 			LogContext: func(log zerolog.Context) zerolog.Context {
 				return log.Str("chat_id", msg.ChatID).Str("message_id", msg.ID)
 			},

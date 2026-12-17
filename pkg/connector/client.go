@@ -39,14 +39,15 @@ func init() {
 // ZaloClient is one remote login's NetworkAPI. A nil session means the
 // session opener failed or is absent; methods then avoid claiming connectivity.
 type ZaloClient struct {
-	connector    *ZaloConnector
-	login        *bridgev2.UserLogin
-	meta         *UserLoginMetadata
-	session      Session
-	remoteUserID networkid.UserID
-	pollCancel   context.CancelFunc
-	pollMu       sync.Mutex
-	seenMessages map[string]struct{}
+	connector     *ZaloConnector
+	login         *bridgev2.UserLogin
+	meta          *UserLoginMetadata
+	session       Session
+	remoteUserID  networkid.UserID
+	pollCancel    context.CancelFunc
+	pollMu        sync.Mutex
+	seenMessages  map[string]struct{}
+	baselineReady bool
 }
 
 var (

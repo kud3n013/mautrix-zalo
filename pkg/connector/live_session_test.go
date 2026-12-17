@@ -149,6 +149,44 @@ func TestStringSliceAcceptsZaloServiceMapShapes(t *testing.T) {
 	}
 }
 
+func TestListMessagesUsesMessageParticipantsAndContent(t *testing.T) {
+	secret := bytes.Repeat([]byte{0x44}, 32)
+	session := &liveSession{
+		do: func(ctx context.Context, req netpolicy.Request) (netpolicy.Response, error) {
+			if !strings.Contains(req.URL, "/api/preloadconvers/get-last-msgs") {
+				t.Fatalf("unexpected URL: %s", req.URL)
+			}
+			return jsonResponse(map[string]any{"error_code": 0, "data": map[string]any{
+				"msgs": []any{
+					map[string]any{"msgId": "incoming", "uidFrom": "2002", "idTo": "1001", "content": "hello", "ts": int64(1700000000000)},
+					map[string]any{"msgId": "outgoing", "uidFrom": "1001", "idTo": "2002", "content": "reply", "ts": int64(1700000001000)},
+				},
+			}}), nil
+		},
+		cookies: map[string]string{SessionCookieName: "sek"},
+		secret:  secret,
+		meta: SessionMetadata{
+			IMEI:       "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee-0123456789abcdef0123456789abcdef",
+			ServiceMap: ServiceMap{Conversation: []string{"https://tt-convers-wpa.chat.zalo.me"}},
+		},
+		account: RemoteAccount{UserID: "1001"},
+	}
+
+	messages, err := session.ListMessages(context.Background(), "2002", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 2 {
+		t.Fatalf("messages = %+v", messages)
+	}
+	if messages[0].ChatID != "2002" || messages[0].SenderID != "2002" || messages[0].Text != "hello" {
+		t.Fatalf("incoming = %+v", messages[0])
+	}
+	if messages[1].ChatID != "2002" || messages[1].SenderID != "1001" || messages[1].Text != "reply" {
+		t.Fatalf("outgoing = %+v", messages[1])
+	}
+}
+
 func jsonResponse(value any) netpolicy.Response {
 	body, _ := json.Marshal(value)
 	return netpolicy.Response{StatusCode: 200, Body: body}

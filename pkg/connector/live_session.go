@@ -447,6 +447,7 @@ func (s *liveSession) ListMessages(ctx context.Context, chatID string, limit int
 	s.mu.RLock()
 	host := firstOr(s.meta.ServiceMap.Conversation, "https://tt-convers-wpa.chat.zalo.me")
 	imei := s.meta.IMEI
+	selfID := s.account.UserID
 	s.mu.RUnlock()
 	cursor := map[string]string{chatID + "_0": "1"}
 	cursorRaw, _ := json.Marshal(cursor)
@@ -465,11 +466,13 @@ func (s *liveSession) ListMessages(ctx context.Context, chatID string, limit int
 	out := make([]RemoteMessage, 0, len(items))
 	for _, item := range items {
 		id := firstString(item, "msgId", "globalMsgId", "cliMsgId", "id")
-		text := firstString(item, "message", "msg", "text", "content")
+		text := messageText(item)
 		if id == "" || text == "" {
 			continue
 		}
-		sender := firstString(item, "senderId", "uid", "ownerId", "fromUid", "fromid")
+		fromID := firstString(item, "uidFrom", "fromUid", "senderId", "uid", "ownerId", "fromid")
+		toID := firstString(item, "idTo", "toUid", "receiverId", "toid")
+		messageChatID := messageChatID(chatID, selfID, fromID, toID)
 		ts := number(item["ts"])
 		if ts == 0 {
 			ts = number(item["timestamp"])
@@ -483,9 +486,35 @@ func (s *liveSession) ListMessages(ctx context.Context, chatID string, limit int
 		if ts == 0 {
 			ts = time.Now().UnixMilli()
 		}
-		out = append(out, RemoteMessage{ChatID: chatID, ID: id, SenderID: sender, Text: text, TimestampUnixMillis: ts})
+		out = append(out, RemoteMessage{ChatID: messageChatID, ID: id, SenderID: fromID, Text: text, TimestampUnixMillis: ts})
 	}
 	return out, nil
+}
+
+func messageChatID(requestedChatID, selfID, fromID, toID string) string {
+	if selfID != "" {
+		switch {
+		case fromID == selfID && toID != "":
+			return toID
+		case toID == selfID && fromID != "":
+			return fromID
+		}
+	}
+	return requestedChatID
+}
+
+func messageText(item map[string]any) string {
+	for _, key := range []string{"message", "msg", "text", "content"} {
+		if text := firstString(item, key); text != "" {
+			return text
+		}
+		if nested, ok := item[key].(map[string]any); ok {
+			if text := firstString(nested, "text", "content", "message"); text != "" {
+				return text
+			}
+		}
+	}
+	return ""
 }
 
 func (s *liveSession) MarkRead(context.Context, string, string) error {
@@ -500,15 +529,24 @@ func (s *liveSession) Poll(ctx context.Context) ([]RemoteMessage, error) {
 		return nil, err
 	}
 	var out []RemoteMessage
+	var firstErr error
+	successes := 0
 	for _, chat := range chats {
 		if chat.Kind != ChatKindDM {
 			continue
 		}
 		messages, err := s.ListMessages(ctx, chat.ID, 20)
 		if err != nil {
-			return nil, err
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
+		successes++
 		out = append(out, messages...)
+	}
+	if len(chats) > 0 && successes == 0 && firstErr != nil {
+		return nil, firstErr
 	}
 	return out, nil
 }

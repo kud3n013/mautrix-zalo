@@ -277,7 +277,7 @@ func TestLoadUserLoginAndConfig(t *testing.T) {
 			t.Fatalf("example config contains %s", banned)
 		}
 	}
-	if doc["poll_interval_seconds"] != 5 {
+	if doc["poll_interval_seconds"] != 30 {
 		t.Fatalf("example poll = %#v", doc["poll_interval_seconds"])
 	}
 	connector.Config.PollIntervalSeconds = -1

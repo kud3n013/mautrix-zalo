@@ -6,4 +6,4 @@ displayname_template: '{{or .DisplayName .UserID}} (Zalo)'
 # Poll interval for direct-chat recent-message checks.
 # Allowed range is 5..3600, the same range as packaging/contract.py and
 # pkg/configval.
-poll_interval_seconds: 5
+poll_interval_seconds: 30

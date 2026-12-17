@@ -440,16 +440,50 @@ func (s *liveSession) SendText(ctx context.Context, chatID, text string) (Remote
 	return RemoteMessage{ChatID: chatID, ID: id, SenderID: self, Text: text, TimestampUnixMillis: time.Now().UnixMilli()}, nil
 }
 
+// maxLastMsgsThreads matches the desktop client's batch size for the
+// threadIdLocalMsgId cursor.
+const maxLastMsgsThreads = 25
+
+// ListMessages returns the recent messages that belong to chatID. The
+// get-last-msgs endpoint returns the account's latest messages across all
+// chats, so results are filtered by each message's own participants.
 func (s *liveSession) ListMessages(ctx context.Context, chatID string, limit int) ([]RemoteMessage, error) {
 	if limit <= 0 {
 		limit = 20
 	}
+	all, err := s.lastMessages(ctx, []string{chatID})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RemoteMessage, 0, len(all))
+	for _, msg := range all {
+		if msg.ChatID == chatID {
+			out = append(out, msg)
+		}
+	}
+	if len(out) > limit {
+		out = out[len(out)-limit:]
+	}
+	return out, nil
+}
+
+// lastMessages fetches the account's recent direct messages. Every returned
+// message is routed by its uidFrom/idTo pair, never by the requested thread:
+// the server does not scope its answer to the cursor. Messages whose chat
+// cannot be determined are dropped rather than guessed.
+func (s *liveSession) lastMessages(ctx context.Context, chatIDs []string) ([]RemoteMessage, error) {
 	s.mu.RLock()
 	host := firstOr(s.meta.ServiceMap.Conversation, "https://tt-convers-wpa.chat.zalo.me")
 	imei := s.meta.IMEI
 	selfID := s.account.UserID
 	s.mu.RUnlock()
-	cursor := map[string]string{chatID + "_0": "1"}
+	if len(chatIDs) > maxLastMsgsThreads {
+		chatIDs = chatIDs[:maxLastMsgsThreads]
+	}
+	cursor := make(map[string]string, len(chatIDs))
+	for _, chatID := range chatIDs {
+		cursor[chatID+"_0"] = "1"
+	}
 	cursorRaw, _ := json.Marshal(cursor)
 	payload := map[string]any{"threadIdLocalMsgId": string(cursorRaw), "imei": imei}
 	response, err := s.encryptedRequest(ctx, "GET", host, "/api/preloadconvers/get-last-msgs", payload)
@@ -459,10 +493,8 @@ func (s *liveSession) ListMessages(ctx context.Context, chatID string, limit int
 	if code := responseCode(response); code != 0 {
 		return nil, fmt.Errorf("zalo: get-last-msgs error %d: %s", code, responseMessage(response))
 	}
-	items := responseItems(responseData(response), "msgs", "messages", "groupMsgs", "data")
-	if len(items) > limit {
-		items = items[len(items)-limit:]
-	}
+	// Direct messages only: groupMsgs need group portals, which are unsupported.
+	items := responseItems(responseData(response), "msgs", "messages")
 	out := make([]RemoteMessage, 0, len(items))
 	for _, item := range items {
 		id := firstString(item, "msgId", "globalMsgId", "cliMsgId", "id")
@@ -470,9 +502,12 @@ func (s *liveSession) ListMessages(ctx context.Context, chatID string, limit int
 		if id == "" || text == "" {
 			continue
 		}
-		fromID := firstString(item, "uidFrom", "fromUid", "senderId", "uid", "ownerId", "fromid")
-		toID := firstString(item, "idTo", "toUid", "receiverId", "toid")
-		messageChatID := messageChatID(chatID, selfID, fromID, toID)
+		fromID := rawID(item, "uidFrom", "fromUid", "senderId", "ownerId", "fromid")
+		toID := rawID(item, "idTo", "toUid", "receiverId", "toid")
+		chatID, senderID, ok := routeDirectMessage(selfID, fromID, toID)
+		if !ok {
+			continue
+		}
 		ts := number(item["ts"])
 		if ts == 0 {
 			ts = number(item["timestamp"])
@@ -486,21 +521,43 @@ func (s *liveSession) ListMessages(ctx context.Context, chatID string, limit int
 		if ts == 0 {
 			ts = time.Now().UnixMilli()
 		}
-		out = append(out, RemoteMessage{ChatID: messageChatID, ID: id, SenderID: fromID, Text: text, TimestampUnixMillis: ts})
+		out = append(out, RemoteMessage{ChatID: chatID, ID: id, SenderID: senderID, Text: text, TimestampUnixMillis: ts})
 	}
 	return out, nil
 }
 
-func messageChatID(requestedChatID, selfID, fromID, toID string) string {
-	if selfID != "" {
-		switch {
-		case fromID == selfID && toID != "":
-			return toID
-		case toID == selfID && fromID != "":
-			return fromID
+// rawID returns the first present id field as a string, keeping the literal
+// "0" that Zalo uses for the logged-in user.
+func rawID(item map[string]any, keys ...string) string {
+	for _, key := range keys {
+		switch value := item[key].(type) {
+		case string:
+			if value = strings.TrimSpace(value); value != "" {
+				return value
+			}
+		case float64:
+			return strconv.FormatInt(int64(value), 10)
+		case json.Number:
+			return value.String()
 		}
 	}
-	return requestedChatID
+	return ""
+}
+
+// routeDirectMessage maps a DM's participants to (chat, sender). Zalo writes
+// "0" for the logged-in user; the real UIN is accepted as well.
+func routeDirectMessage(selfID, fromID, toID string) (chatID, senderID string, ok bool) {
+	isSelf := func(id string) bool { return id == "0" || (selfID != "" && id == selfID) }
+	switch {
+	case fromID == "" || toID == "":
+		return "", "", false
+	case isSelf(fromID) && !isSelf(toID):
+		return toID, selfID, selfID != ""
+	case isSelf(toID) && !isSelf(fromID):
+		return fromID, fromID, true
+	default:
+		return "", "", false
+	}
 }
 
 func messageText(item map[string]any) string {
@@ -528,27 +585,13 @@ func (s *liveSession) Poll(ctx context.Context) ([]RemoteMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out []RemoteMessage
-	var firstErr error
-	successes := 0
+	chatIDs := make([]string, 0, maxLastMsgsThreads)
 	for _, chat := range chats {
-		if chat.Kind != ChatKindDM {
-			continue
+		if chat.Kind == ChatKindDM && len(chatIDs) < maxLastMsgsThreads {
+			chatIDs = append(chatIDs, chat.ID)
 		}
-		messages, err := s.ListMessages(ctx, chat.ID, 20)
-		if err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-			continue
-		}
-		successes++
-		out = append(out, messages...)
 	}
-	if len(chats) > 0 && successes == 0 && firstErr != nil {
-		return nil, firstErr
-	}
-	return out, nil
+	return s.lastMessages(ctx, chatIDs)
 }
 
 func serviceMapFrom(data map[string]any) ServiceMap {

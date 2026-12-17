@@ -149,41 +149,89 @@ func TestStringSliceAcceptsZaloServiceMapShapes(t *testing.T) {
 	}
 }
 
-func TestListMessagesUsesMessageParticipantsAndContent(t *testing.T) {
-	secret := bytes.Repeat([]byte{0x44}, 32)
-	session := &liveSession{
+// lastMsgsSession simulates the real get-last-msgs endpoint, which ignores the
+// requested thread and returns the account's most recent messages across all
+// chats. Zalo marks the logged-in user as "0" in uidFrom/idTo.
+func lastMsgsSession(t *testing.T, calls *int) *liveSession {
+	t.Helper()
+	return &liveSession{
 		do: func(ctx context.Context, req netpolicy.Request) (netpolicy.Response, error) {
-			if !strings.Contains(req.URL, "/api/preloadconvers/get-last-msgs") {
+			switch {
+			case strings.Contains(req.URL, "/api/preloadconvers/get-last-msgs"):
+				if calls != nil {
+					*calls++
+				}
+				return jsonResponse(map[string]any{"error_code": 0, "data": map[string]any{
+					"msgs": []any{
+						map[string]any{"msgId": "incoming", "uidFrom": "2002", "idTo": "0", "content": "hello", "ts": int64(1700000000000)},
+						map[string]any{"msgId": "outgoing", "uidFrom": "0", "idTo": "3003", "content": "reply", "ts": int64(1700000001000)},
+						map[string]any{"msgId": "self-uid", "uidFrom": "1001", "idTo": "2002", "content": "again", "ts": int64(1700000002000)},
+						map[string]any{"msgId": "unroutable", "uidFrom": "4004", "idTo": "5005", "content": "?", "ts": int64(1700000003000)},
+					},
+				}}), nil
+			case strings.Contains(req.URL, "/api/social/friend/getfriends"):
+				return jsonResponse(map[string]any{"error_code": 0, "data": map[string]any{"friends": []any{
+					map[string]any{"userId": "2002", "displayName": "Bea"},
+					map[string]any{"userId": "3003", "displayName": "Cid"},
+					map[string]any{"userId": "6006", "displayName": "Dee"},
+				}}}), nil
+			default:
 				t.Fatalf("unexpected URL: %s", req.URL)
+				return netpolicy.Response{}, nil
 			}
-			return jsonResponse(map[string]any{"error_code": 0, "data": map[string]any{
-				"msgs": []any{
-					map[string]any{"msgId": "incoming", "uidFrom": "2002", "idTo": "1001", "content": "hello", "ts": int64(1700000000000)},
-					map[string]any{"msgId": "outgoing", "uidFrom": "1001", "idTo": "2002", "content": "reply", "ts": int64(1700000001000)},
-				},
-			}}), nil
 		},
 		cookies: map[string]string{SessionCookieName: "sek"},
-		secret:  secret,
+		secret:  bytes.Repeat([]byte{0x44}, 32),
 		meta: SessionMetadata{
 			IMEI:       "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee-0123456789abcdef0123456789abcdef",
-			ServiceMap: ServiceMap{Conversation: []string{"https://tt-convers-wpa.chat.zalo.me"}},
+			ServiceMap: ServiceMap{Conversation: []string{"https://tt-convers-wpa.chat.zalo.me"}, Friend: []string{"https://tt-profile-wpa.chat.zalo.me"}},
 		},
 		account: RemoteAccount{UserID: "1001"},
+		users:   make(map[string]RemoteUser),
 	}
+}
 
-	messages, err := session.ListMessages(context.Background(), "2002", 20)
+func TestPollRoutesByParticipantsNotRequestedChat(t *testing.T) {
+	calls := 0
+	session := lastMsgsSession(t, &calls)
+	messages, err := session.Poll(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(messages) != 2 {
+	if calls != 1 {
+		t.Fatalf("get-last-msgs calls = %d, want 1 per poll", calls)
+	}
+	want := map[string][2]string{
+		"incoming": {"2002", "2002"},
+		"outgoing": {"3003", "1001"},
+		"self-uid": {"2002", "1001"},
+	}
+	if len(messages) != len(want) {
 		t.Fatalf("messages = %+v", messages)
 	}
-	if messages[0].ChatID != "2002" || messages[0].SenderID != "2002" || messages[0].Text != "hello" {
-		t.Fatalf("incoming = %+v", messages[0])
+	for _, msg := range messages {
+		w, ok := want[msg.ID]
+		if !ok || msg.ChatID != w[0] || msg.SenderID != w[1] {
+			t.Fatalf("message %s routed to chat=%s sender=%s, want %v", msg.ID, msg.ChatID, msg.SenderID, w)
+		}
 	}
-	if messages[1].ChatID != "2002" || messages[1].SenderID != "1001" || messages[1].Text != "reply" {
-		t.Fatalf("outgoing = %+v", messages[1])
+}
+
+func TestListMessagesOnlyReturnsThatChat(t *testing.T) {
+	session := lastMsgsSession(t, nil)
+	for chatID, wantIDs := range map[string][]string{"2002": {"incoming", "self-uid"}, "3003": {"outgoing"}, "6006": nil} {
+		messages, err := session.ListMessages(context.Background(), chatID, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(messages) != len(wantIDs) {
+			t.Fatalf("chat %s messages = %+v, want %v", chatID, messages, wantIDs)
+		}
+		for i, msg := range messages {
+			if msg.ID != wantIDs[i] || msg.ChatID != chatID {
+				t.Fatalf("chat %s message %d = %+v", chatID, i, msg)
+			}
+		}
 	}
 }
 

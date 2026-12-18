@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"sync"
@@ -197,6 +198,9 @@ func waitQRScan(ctx context.Context, ticket qrTicket) (map[string]any, error) {
 	}
 	for time.Now().Before(deadline) {
 		response, err := qrRequest(ctx, rawURL)
+		if isPollTimeout(ctx, err) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -228,6 +232,9 @@ func waitQRConfirm(ctx context.Context, ticket qrTicket) (string, error) {
 	deadline := time.Now().Add(time.Duration(ticket.TimeoutSeconds) * time.Second)
 	for time.Now().Before(deadline) {
 		response, err := qrRequest(ctx, ticket.WaitConfirm)
+		if isPollTimeout(ctx, err) {
+			continue
+		}
 		if err != nil {
 			return "", err
 		}
@@ -260,8 +267,17 @@ func waitQRConfirm(ctx context.Context, ticket qrTicket) (string, error) {
 	return "", errors.New("zalo: QR confirmation timed out")
 }
 
+// qrPollTimeout bounds one QR long poll. Zalo holds the waiting-scan and
+// confirm requests open, so the default 10 s netpolicy timeout ended every
+// poll early and failed the login long before the QR expired.
+const qrPollTimeout = 90 * time.Second
+
 func qrRequest(ctx context.Context, rawURL string) (netpolicy.Response, error) {
-	return (netpolicy.Policy{AllowZalo: true}).Do(ctx, netpolicy.Request{
+	return qrDo(ctx, rawURL)
+}
+
+var qrDo = func(ctx context.Context, rawURL string) (netpolicy.Response, error) {
+	return (netpolicy.Policy{AllowZalo: true, Timeout: qrPollTimeout}).Do(ctx, netpolicy.Request{
 		Method: "GET",
 		URL:    rawURL,
 		Headers: map[string]string{
@@ -271,6 +287,16 @@ func qrRequest(ctx context.Context, rawURL string) (netpolicy.Response, error) {
 			"Accept":     "application/json, text/plain, */*",
 		},
 	})
+}
+
+// isPollTimeout reports a client-side timeout on one long poll while the
+// login itself is still live; the caller polls again.
+func isPollTimeout(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 func extractSessionCookie(headers map[string][]string) string {

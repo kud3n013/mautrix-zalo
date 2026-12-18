@@ -8,6 +8,7 @@ import (
 	"errors"
 	"testing"
 
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 )
@@ -149,6 +150,26 @@ func TestGhostAvatarReappliesUnsetUploadedAvatar(t *testing.T) {
 	}
 	if session.downloads != 0 || bot.calls != 0 || intent.avatar != "mxc://example/earlier" || !ghost.AvatarSet {
 		t.Fatalf("downloads=%d uploads=%d profile=%q set=%v", session.downloads, bot.calls, intent.avatar, ghost.AvatarSet)
+	}
+}
+
+// After the appservice was re-registered, hungryserv has no profile for the
+// old ghosts (404) although the state store marks them registered. The ghost
+// is registered again and the profile write retried once.
+func TestGhostAvatarReregistersGhostWithoutProfile(t *testing.T) {
+	registered := 0
+	restore := registerGhost
+	registerGhost = func(context.Context, bridgev2.MatrixAPI) error { registered++; return nil }
+	t.Cleanup(func() { registerGhost = restore })
+
+	notFound := mautrix.HTTPError{RespError: &mautrix.RespError{ErrCode: mautrix.MNotFound.ErrCode, StatusCode: 404}}
+	intent := &avatarUploadRecorder{profileErrs: []error{notFound}}
+	ghost := testGhost(intent)
+	if !setGhostAvatar(context.Background(), ghost, &bridgev2.Avatar{ID: "a", MXC: "mxc://example/bea"}, true, bridgev2.BridgeName{}) {
+		t.Fatal("avatar was not applied after re-registering")
+	}
+	if registered != 1 || intent.profileCalls != 2 || !ghost.AvatarSet {
+		t.Fatalf("registered=%d profile writes=%d set=%v", registered, intent.profileCalls, ghost.AvatarSet)
 	}
 }
 

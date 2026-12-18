@@ -190,12 +190,14 @@ func (s *avatarDownloadSession) DownloadAvatar(context.Context, string) ([]byte,
 
 type avatarUploadRecorder struct {
 	bridgev2.MatrixAPI
-	uri     id.ContentURIString
-	avatar  id.ContentURIString
-	profile any
-	calls   int
-	data    []byte
-	mime    string
+	uri          id.ContentURIString
+	avatar       id.ContentURIString
+	profile      any
+	profileErrs  []error
+	profileCalls int
+	calls        int
+	data         []byte
+	mime         string
 }
 
 func (r *avatarUploadRecorder) UploadMedia(_ context.Context, _ id.RoomID, data []byte, _ string, mimeType string) (id.ContentURIString, *event.EncryptedFileInfo, error) {
@@ -211,6 +213,14 @@ func (r *avatarUploadRecorder) SetAvatarURL(_ context.Context, avatarURL id.Cont
 }
 
 func (r *avatarUploadRecorder) SetProfile(_ context.Context, data any) error {
+	r.profileCalls++
+	if len(r.profileErrs) > 0 {
+		err := r.profileErrs[0]
+		r.profileErrs = r.profileErrs[1:]
+		if err != nil {
+			return err
+		}
+	}
 	r.profile = data
 	return nil
 }

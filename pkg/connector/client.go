@@ -15,7 +15,9 @@ import (
 	"github.com/rs/zerolog"
 	"go.mau.fi/mautrix-zalo/pkg/zalolib/transport"
 	"go.mau.fi/util/exmime"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/matrix"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/bridgev2/status"
@@ -178,7 +180,18 @@ func setGhostAvatar(ctx context.Context, ghost *bridgev2.Ghost, avatar *bridgev2
 		profile["displayname"] = ghost.Name
 	}
 	profile["avatar_url"] = avatar.MXC
-	if err := ghost.Intent.SetProfile(ctx, profile); err != nil {
+	err = ghost.Intent.SetProfile(ctx, profile)
+	if errors.Is(err, mautrix.MNotFound) {
+		// The homeserver has no profile for this ghost: the appservice was
+		// re-registered and its users are gone, while the bridge state
+		// store still marks them registered. Register again and retry.
+		if regErr := registerGhost(ctx, ghost.Intent); regErr != nil {
+			zerolog.Ctx(ctx).Warn().Err(regErr).Msg("Failed to re-register Zalo ghost")
+		} else {
+			err = ghost.Intent.SetProfile(ctx, profile)
+		}
+	}
+	if err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to set Zalo contact avatar")
 		return false
 	}
@@ -187,6 +200,19 @@ func setGhostAvatar(ctx context.Context, ghost *bridgev2.Ghost, avatar *bridgev2
 	ghost.AvatarHash = avatar.Hash
 	ghost.AvatarSet = true
 	return true
+}
+
+// registerGhost registers a ghost user with the homeserver, bypassing the
+// state store's cached "registered" flag. A user that already exists is fine.
+var registerGhost = func(ctx context.Context, intent bridgev2.MatrixAPI) error {
+	as, ok := intent.(*matrix.ASIntent)
+	if !ok {
+		return fmt.Errorf("zalo: cannot register ghost intent %T", intent)
+	}
+	if err := as.Matrix().Register(ctx); err != nil && !errors.Is(err, mautrix.MUserInUse) {
+		return err
+	}
+	return nil
 }
 
 func (c *ZaloClient) bridgeBot() bridgev2.MatrixAPI {

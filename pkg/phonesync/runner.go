@@ -38,6 +38,9 @@ const (
 	defaultFirstResponse   = 60 * time.Second
 	defaultConfirmTimeout  = 5 * time.Minute
 	maxBatchesPerSession   = 512
+	// maxSingleResolves bounds the one-id-at-a-time gid/decrypt retries made
+	// after a batched lookup failed, so one bad id cannot hide a whole chunk.
+	maxSingleResolves = 50
 )
 
 var (
@@ -87,20 +90,45 @@ type Progress struct {
 
 // SyncedMessage is one normalized message from the phone.
 type SyncedMessage struct {
-	ThreadID  string
-	IsGroup   bool
+	// ThreadID is the conversation id: the bare numeric peer id for a 1:1
+	// chat, or GroupIDPrefix + the numeric group id for a group.
+	ThreadID string
+	IsGroup  bool
+	// GroupID is the bare numeric group id for group messages.
+	GroupID   string
 	MsgID     string
 	CliMsgID  string
 	SenderID  string
 	FromSelf  bool
 	MsgType   int32
 	Timestamp int64
-	// Kind is text, photo, video, voice, file, sticker, link, location,
+	// Kind is text, photo, gif, video, voice, file, sticker, link, location,
 	// call, poll, system or unsupported.
 	Kind     string
 	Text     string
 	MediaURL string
 	FileName string
+	// ThumbURL is the attachment thumbnail, when the phone sent one.
+	ThumbURL string
+	// MediaMissing is set for a media kind (photo, gif, video, voice, file,
+	// sticker) whose attachment carried no download URL. The row is kept;
+	// the URL has to be renewed, cloud-downloaded or (for stickers) looked
+	// up by StickerCatID/StickerID before media can be shown.
+	MediaMissing bool
+	StickerCatID int32
+	StickerID    int32
+}
+
+// GroupIDPrefix is the Zalo client's GROUPID_PREFIX: a group conversation id
+// is "g" + the raw group id. 1:1 conversation ids stay bare.
+const GroupIDPrefix = "g"
+
+// ConversationID returns the conversation id for a resolved numeric chat id.
+func ConversationID(localID string, group bool) string {
+	if group {
+		return GroupIDPrefix + localID
+	}
+	return localID
 }
 
 // Options configures one sync run.
@@ -109,11 +137,10 @@ type Options struct {
 	DeviceName string
 	Identity   *KeyPair
 	TempKey    string
-	// IncludeGroups requests group partitions too. The bridge currently only
-	// has DM portals, so it leaves this off.
-	IncludeGroups bool
-	// Since returns the newest already-stored timestamp (ms) for a thread so
+	// Since returns the newest already-stored timestamp (ms) for a
+	// conversation (SyncedMessage.ThreadID, so "g"-prefixed for groups) so
 	// only newer messages are requested. Nil or 0 means full history.
+	// Group and 1:1 partitions are both requested.
 	Since func(threadID string) int64
 	// FirstResponseTimeout bounds the wait for the phone's first reaction.
 	FirstResponseTimeout time.Duration
@@ -128,8 +155,67 @@ type Options struct {
 type Result struct {
 	Conversations int
 	Messages      int
-	Dropped       int
-	Warnings      []string
+	// Dropped is the total of every counter in Drops.
+	Dropped int
+	Drops   DropCounts
+	// MissingMedia counts kept media rows whose download URL was empty.
+	MissingMedia int
+	Warnings     []string
+}
+
+// DropCounts says why rows were not delivered. Conversation counters count
+// conversations; the others count messages.
+type DropCounts struct {
+	// UnroutableConversations: a discovered conversation whose id did not
+	// resolve to a numeric id, or that is the account itself.
+	UnroutableConversations int
+	// UnresolvedThread: messages in a partition whose id did not resolve.
+	UnresolvedThread int
+	// UnresolvedSender: the sender global id could not be mapped by
+	// /api/gid/decrypt, so the sender is unknown and nothing is guessed.
+	UnresolvedSender int
+	// UnknownSender: the sender resolved (or was numeric) but is neither the
+	// account nor the 1:1 peer, or was empty.
+	UnknownSender int
+	// Recalled: recalls and deletions (types 36 and 33), dropped on purpose.
+	Recalled int
+	// NoID: neither a global nor a client message id.
+	NoID int
+	// NoTimestamp: missing timestamp.
+	NoTimestamp int
+}
+
+type dropReason int
+
+const (
+	keep dropReason = iota
+	dropUnresolvedSender
+	dropUnknownSender
+	dropRecalled
+	dropNoID
+	dropNoTimestamp
+)
+
+func (ru *run) countDrop(reason dropReason, n int) {
+	if n <= 0 {
+		return
+	}
+	d := &ru.result.Drops
+	switch reason {
+	case dropUnresolvedSender:
+		d.UnresolvedSender += n
+	case dropUnknownSender:
+		d.UnknownSender += n
+	case dropRecalled:
+		d.Recalled += n
+	case dropNoID:
+		d.NoID += n
+	case dropNoTimestamp:
+		d.NoTimestamp += n
+	default:
+		return
+	}
+	ru.result.Dropped += n
 }
 
 // Runner executes phone history syncs over a control socket.
@@ -208,7 +294,14 @@ type run struct {
 	ussidx    int
 	confirmed bool
 	noise     map[string]string
-	result    Result
+	// unresolved holds global ids that gid/decrypt could not map in this
+	// run, so later batches do not ask again for each message.
+	unresolved map[string]bool
+	result     Result
+}
+
+func newRun(r *Runner, opts Options) *run {
+	return &run{r: r, opts: opts, noise: map[string]string{}, unresolved: map[string]bool{}}
 }
 
 // Run performs conversation discovery and a full message sync. Only one run
@@ -250,8 +343,7 @@ func (r *Runner) Run(ctx context.Context, opts Options) (*Result, error) {
 	if err != nil {
 		return nil, fmt.Errorf("phone sync: control socket did not connect: %w", err)
 	}
-	ru := &run{r: r, opts: opts, noise: map[string]string{}}
-	return ru.execute(ctx)
+	return newRun(r, opts).execute(ctx)
 }
 
 func (ru *run) progress(p Progress) {
@@ -339,7 +431,25 @@ func (ru *run) execute(ctx context.Context) (*Result, error) {
 		}
 	}
 	ru.progress(Progress{Stage: StageDone, Conversations: ru.result.Conversations, Messages: ru.result.Messages})
+	ru.summarizeDrops()
 	return &ru.result, nil
+}
+
+// summarizeDrops adds counts (never ids) for rows that were not delivered.
+func (ru *run) summarizeDrops() {
+	d := ru.result.Drops
+	if d.UnresolvedSender > 0 {
+		ru.result.Warnings = append(ru.result.Warnings, fmt.Sprintf("%d messages skipped: the sender id could not be resolved", d.UnresolvedSender))
+	}
+	if d.UnknownSender > 0 {
+		ru.result.Warnings = append(ru.result.Warnings, fmt.Sprintf("%d messages skipped: the sender is not a member of that chat", d.UnknownSender))
+	}
+	if d.UnresolvedThread > 0 {
+		ru.result.Warnings = append(ru.result.Warnings, fmt.Sprintf("%d messages skipped: the chat id could not be resolved", d.UnresolvedThread))
+	}
+	if ru.result.MissingMedia > 0 {
+		ru.result.Warnings = append(ru.result.Warnings, fmt.Sprintf("%d media messages were kept without a download URL", ru.result.MissingMedia))
+	}
 }
 
 func bareConvID(raw string) (bare string, group bool) {
@@ -378,7 +488,7 @@ func (ru *run) resolveIDs(ctx context.Context, ids []string) {
 	var missing []string
 	seen := map[string]bool{}
 	for _, id := range ids {
-		if id == "" || isDigits(id) || seen[id] {
+		if id == "" || isDigits(id) || seen[id] || ru.unresolved[id] {
 			continue
 		}
 		seen[id] = true
@@ -386,19 +496,14 @@ func (ru *run) resolveIDs(ctx context.Context, ids []string) {
 			missing = append(missing, id)
 		}
 	}
-	for attempt := 0; attempt < 2 && len(missing) > 0; attempt++ {
-		for i := 0; i < len(missing); i += 100 {
-			chunk := missing[i:min(i+100, len(missing))]
-			resolved, err := ru.r.API.DecryptGlobalIDs(ctx, chunk)
-			for g, l := range resolved {
-				if l = strings.TrimSpace(l); l != "" && l != "0" {
-					ru.noise[strings.TrimSpace(g)] = l
-				}
-			}
-			if err != nil {
-				ru.r.Log.Warn().Err(err).Int("remaining", len(missing)).Msg("Failed to resolve Zalo global ids")
+	store := func(resolved map[string]string) {
+		for g, l := range resolved {
+			if l = strings.TrimSpace(l); l != "" && l != "0" {
+				ru.noise[strings.TrimSpace(g)] = l
 			}
 		}
+	}
+	prune := func() {
 		next := missing[:0]
 		for _, id := range missing {
 			if _, ok := ru.noise[id]; !ok {
@@ -406,6 +511,47 @@ func (ru *run) resolveIDs(ctx context.Context, ids []string) {
 			}
 		}
 		missing = next
+	}
+	// errored holds ids whose batched lookup returned an error, as opposed
+	// to a successful lookup that simply did not map them.
+	errored := map[string]bool{}
+	for attempt := 0; attempt < 2 && len(missing) > 0; attempt++ {
+		for i := 0; i < len(missing); i += 100 {
+			chunk := missing[i:min(i+100, len(missing))]
+			resolved, err := ru.r.API.DecryptGlobalIDs(ctx, chunk)
+			store(resolved)
+			if err != nil {
+				for _, id := range chunk {
+					errored[id] = true
+				}
+				ru.r.Log.Warn().Err(err).Int("remaining", len(missing)).Msg("Failed to resolve Zalo global ids")
+			}
+		}
+		prune()
+	}
+	// A batched lookup can fail as a whole because of one id; retry the ids
+	// of failed batches one at a time before giving up on them.
+	singles := 0
+	for _, id := range missing {
+		if !errored[id] || singles >= maxSingleResolves || ctx.Err() != nil {
+			continue
+		}
+		singles++
+		resolved, err := ru.r.API.DecryptGlobalIDs(ctx, []string{id})
+		store(resolved)
+		if err != nil {
+			ru.r.Log.Debug().Err(err).Msg("Failed to resolve a single Zalo global id")
+		}
+	}
+	prune()
+	if ctx.Err() != nil {
+		return
+	}
+	for _, id := range missing {
+		ru.unresolved[id] = true
+	}
+	if len(missing) > 0 {
+		ru.r.Log.Warn().Int("unresolved", len(missing)).Msg("Some Zalo global ids could not be resolved")
 	}
 }
 
@@ -429,21 +575,16 @@ func (ru *run) resolveTargets(ctx context.Context, convs []Conversation) []targe
 	for _, c := range convs {
 		bare, group := bareConvID(c.ConvID)
 		group = group || c.ConvType == 2
-		if group && !ru.opts.IncludeGroups {
-			continue
-		}
 		if c.LastTS == 0 && (c.LastGlobalID == "" || c.LastGlobalID == "0") {
 			continue
 		}
-		threadID := ru.local(bare)
-		if !isDigits(threadID) || threadID == "0" || threadID == ru.opts.UIN {
+		localID := ru.local(bare)
+		if !isDigits(localID) || localID == "0" || (!group && localID == ru.opts.UIN) {
+			ru.result.Drops.UnroutableConversations++
 			ru.result.Dropped++
 			continue
 		}
-		key := threadID
-		if group {
-			key = "g" + threadID
-		}
+		key := ConversationID(localID, group)
 		if seen[key] {
 			continue
 		}
@@ -452,7 +593,7 @@ func (ru *run) resolveTargets(ctx context.Context, convs []Conversation) []targe
 		if group {
 			partition = "group/" + bare
 		}
-		out = append(out, target{partition: partition, threadID: threadID, isGroup: group, lastTS: int64(c.LastTS)})
+		out = append(out, target{partition: partition, threadID: key, isGroup: group, lastTS: int64(c.LastTS)})
 	}
 	return out
 }
@@ -885,19 +1026,20 @@ func (ru *run) normalize(ctx context.Context, chunk *MessageChunk) []SyncedMessa
 	var out []SyncedMessage
 	for _, p := range chunk.Partitions {
 		bare, group := bareConvID(p.ID)
-		threadID := ru.local(bare)
-		if !isDigits(threadID) || threadID == "0" {
+		localID := ru.local(bare)
+		if !isDigits(localID) || localID == "0" {
+			ru.result.Drops.UnresolvedThread += len(p.Messages)
 			ru.result.Dropped += len(p.Messages)
 			continue
 		}
-		if group && !ru.opts.IncludeGroups {
-			continue
-		}
 		for _, m := range p.Messages {
-			msg, ok := ru.normalizeMessage(m, threadID, group)
-			if !ok {
-				ru.result.Dropped++
+			msg, reason := ru.normalizeMessage(m, localID, group)
+			if reason != keep {
+				ru.countDrop(reason, 1)
 				continue
+			}
+			if msg.MediaMissing {
+				ru.result.MissingMedia++
 			}
 			out = append(out, msg)
 		}
@@ -905,39 +1047,49 @@ func (ru *run) normalize(ctx context.Context, chunk *MessageChunk) []SyncedMessa
 	return out
 }
 
-func (ru *run) normalizeMessage(m Message, threadID string, group bool) (SyncedMessage, bool) {
+// normalizeMessage maps one message of the chat localID (the resolved
+// numeric peer or group id). It returns a drop reason instead of guessing a
+// sender it cannot map.
+func (ru *run) normalizeMessage(m Message, localID string, group bool) (SyncedMessage, dropReason) {
 	msgID := strings.TrimSpace(m.GlobalID)
 	if msgID == "" || msgID == "0" || strings.HasPrefix(msgID, "-") {
 		if m.ClientID == 0 {
-			return SyncedMessage{}, false
+			return SyncedMessage{}, dropNoID
 		}
 		msgID = strconv.FormatUint(m.ClientID, 10)
 	}
 	if m.MsgType == 36 || m.MsgType == 33 {
 		// Recalls and deletions have no content to backfill.
-		return SyncedMessage{}, false
+		return SyncedMessage{}, dropRecalled
 	}
-	sender := ru.local(m.SenderID)
+	rawSender := strings.TrimSpace(m.SenderID)
+	sender := ru.local(rawSender)
 	out := SyncedMessage{
-		ThreadID:  threadID,
+		ThreadID:  ConversationID(localID, group),
 		IsGroup:   group,
 		MsgID:     msgID,
 		CliMsgID:  strconv.FormatUint(m.ClientID, 10),
 		MsgType:   m.MsgType,
 		Timestamp: int64(m.Timestamp),
 	}
+	if group {
+		out.GroupID = localID
+	}
 	switch {
 	case sender == "0" || (ru.opts.UIN != "" && sender == ru.opts.UIN):
 		out.FromSelf, out.SenderID = true, ru.opts.UIN
-	case !group && sender == threadID:
-		out.SenderID = threadID
+	case !group && sender == localID:
+		out.SenderID = localID
 	case group && isDigits(sender):
 		out.SenderID = sender
+	case rawSender != "" && !isDigits(sender):
+		// A global id that gid/decrypt did not map: the sender is unknown.
+		return SyncedMessage{}, dropUnresolvedSender
 	default:
-		return SyncedMessage{}, false
+		return SyncedMessage{}, dropUnknownSender
 	}
 	if out.Timestamp <= 0 {
-		return SyncedMessage{}, false
+		return SyncedMessage{}, dropNoTimestamp
 	}
 	var a *Attach
 	if m.Meta != nil && len(m.Meta.Attachs) > 0 {
@@ -961,17 +1113,23 @@ func (ru *run) normalizeMessage(m Message, threadID string, group bool) (SyncedM
 		}
 	case 2, 3, 4, 31, 23:
 		out.Kind, out.MediaURL, out.Text = "photo", transcodeImageURL(att.Href), caption
+		out.ThumbURL = transcodeImageURL(att.Thumb)
 		if m.MsgType == 23 {
 			out.Kind = "gif"
 		}
 	case 6:
-		out.Kind, out.MediaURL = "voice", att.Href
+		out.Kind, out.MediaURL = "voice", strings.TrimSpace(att.Href)
 	case 19, 25:
-		out.Kind, out.MediaURL, out.Text = "video", att.Href, caption
+		out.Kind, out.MediaURL, out.Text = "video", strings.TrimSpace(att.Href), caption
+		out.ThumbURL = transcodeImageURL(att.Thumb)
 	case 22:
-		out.Kind, out.MediaURL, out.FileName = "file", att.Href, att.Title
+		out.Kind, out.MediaURL, out.FileName = "file", strings.TrimSpace(att.Href), strings.TrimSpace(att.Title)
 	case 10:
+		// Stickers carry no href on purpose; the image comes from
+		// sticker_detail keyed by catId + id, which this package does not
+		// call.
 		out.Kind = "sticker"
+		out.StickerCatID, out.StickerID = att.CatID, att.ID
 	case 12:
 		if isCallAttach(att, m.Content) {
 			out.Kind, out.Text = "call", callText(att, m.Content, out.FromSelf)
@@ -992,10 +1150,17 @@ func (ru *run) normalizeMessage(m Message, threadID string, group bool) (SyncedM
 	default:
 		out.Kind, out.Text = "unsupported", fmt.Sprintf("message type %d", m.MsgType)
 	}
-	if out.Text == "" && out.MediaURL == "" && out.Kind != "sticker" && out.Kind != "voice" {
-		out.Kind, out.Text = "unsupported", fmt.Sprintf("empty message type %d", m.MsgType)
+	switch out.Kind {
+	case "photo", "gif", "video", "voice", "file", "sticker":
+		// Keep media rows even without a URL (expired or not in the batch,
+		// or a sticker); the consumer renews or looks them up.
+		out.MediaMissing = out.MediaURL == ""
+	default:
+		if out.Text == "" && out.MediaURL == "" {
+			out.Kind, out.Text = "unsupported", fmt.Sprintf("empty message type %d", m.MsgType)
+		}
 	}
-	return out, true
+	return out, keep
 }
 
 func isCallAttach(a Attach, content string) bool {

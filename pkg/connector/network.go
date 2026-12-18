@@ -30,6 +30,8 @@ const (
 type RemoteAccount struct {
 	UserID      string
 	DisplayName string
+	Phone       string
+	AvatarURL   string
 }
 
 // RemoteUser is a Zalo user the session client already resolved.

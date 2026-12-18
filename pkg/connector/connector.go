@@ -17,11 +17,11 @@ import (
 	"maunium.net/go/mautrix/id"
 )
 
-// officialZaloIcon is the 96x96 PNG favicon served by https://zalo.me.
+// officialZaloIcon is the official Zalo SVG icon from the dashboard-icons set.
 // It is uploaded to Matrix at startup so network and management-room avatars
 // use an mxc:// URI as required by the Matrix room state spec.
 //
-//go:embed assets/zalo-official-favicon.png
+//go:embed assets/zalo.svg
 var officialZaloIcon []byte
 
 // ZaloConnector is the bridge-wide NetworkConnector.
@@ -74,12 +74,17 @@ func (z *ZaloConnector) Start(ctx context.Context) error {
 	if z.Bridge.Bot == nil {
 		return nil
 	}
-	icon, _, err := z.Bridge.Bot.UploadMedia(ctx, "", officialZaloIcon, "zalo.png", "image/png")
+	icon, _, err := z.Bridge.Bot.UploadMedia(ctx, "", officialZaloIcon, "zalo.svg", "image/svg+xml")
 	if err != nil {
 		z.Bridge.Log.Warn().Err(err).Msg("Failed to upload official Zalo network icon")
 		return nil
 	}
 	z.networkIcon = icon
+	if icon != "" {
+		if err := z.Bridge.Bot.SetAvatarURL(ctx, icon); err != nil {
+			z.Bridge.Log.Warn().Err(err).Msg("Failed to set official Zalo bot avatar")
+		}
+	}
 	return nil
 }
 

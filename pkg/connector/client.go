@@ -51,6 +51,10 @@ type ZaloClient struct {
 	phoneSync     phoneSyncState
 }
 
+type remoteAvatarDownloader interface {
+	DownloadAvatar(context.Context, string) ([]byte, string, error)
+}
+
 var (
 	_ bridgev2.NetworkAPI                    = (*ZaloClient)(nil)
 	_ bridgev2.NetworkAPIWithUserID          = (*ZaloClient)(nil)
@@ -142,6 +146,15 @@ func (c *ZaloClient) connectOutcome(ctx context.Context) ([]*simplevent.ChatResy
 	}
 	c.session = session
 	c.remoteUserID = userID
+	if provider, ok := session.(interface{ SessionMetadata() SessionMetadata }); ok {
+		refreshed := provider.SessionMetadata()
+		if refreshed.ZpwSek == c.meta.Cookies[SessionCookieName] {
+			if err := refreshed.Validate(); err == nil {
+				c.meta.SessionMetadata = &refreshed
+			}
+		}
+	}
+	c.refreshRemoteProfile(ctx, account)
 	chats, err := session.ListChats(ctx)
 	if err != nil {
 		return nil, stateForErr(err)
@@ -157,6 +170,61 @@ func (c *ZaloClient) connectOutcome(ctx context.Context) ([]*simplevent.ChatResy
 		zerolog.Ctx(ctx).Error().Strs("chat_ids", skipped).Msg("Skipped unsupported Zalo chats")
 	}
 	return events, state
+}
+
+func (c *ZaloClient) refreshRemoteProfile(ctx context.Context, account RemoteAccount) {
+	if c == nil || c.login == nil {
+		return
+	}
+	if account.UserID != "" {
+		if c.meta != nil {
+			c.meta.UserID = account.UserID
+		}
+		c.login.RemoteProfile.Username = account.UserID
+	}
+	if account.DisplayName != "" {
+		c.login.RemoteName = account.DisplayName
+		if c.meta != nil {
+			c.meta.DisplayName = account.DisplayName
+		}
+		c.login.RemoteProfile.Name = account.DisplayName
+	}
+	if account.Phone != "" {
+		if c.meta != nil {
+			c.meta.Phone = account.Phone
+		}
+		c.login.RemoteProfile.Phone = account.Phone
+	}
+
+	avatarNeedsUpdate := account.AvatarURL != "" && (c.meta == nil || c.meta.AvatarURL != account.AvatarURL || c.login.RemoteProfile.Avatar == "")
+	if avatarNeedsUpdate && c.login.Bridge != nil && c.login.Bridge.Bot != nil {
+		if downloader, ok := c.session.(remoteAvatarDownloader); ok {
+			avatar, mimeType, err := downloader.DownloadAvatar(ctx, account.AvatarURL)
+			if err != nil {
+				zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to download Zalo account avatar")
+			} else {
+				uri, _, err := c.login.Bridge.Bot.UploadMedia(ctx, "", avatar, "zalo-account-avatar", mimeType)
+				if err != nil {
+					zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to upload Zalo account avatar")
+				} else {
+					if uri == "" {
+						zerolog.Ctx(ctx).Warn().Msg("Matrix returned an empty URI for Zalo account avatar")
+					} else {
+						c.login.RemoteProfile.Avatar = uri
+						if c.meta != nil {
+							c.meta.AvatarURL = account.AvatarURL
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if c.login.Bridge != nil && c.login.Bridge.DB != nil {
+		if err := c.login.Save(ctx); err != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to save Zalo account profile")
+		}
+	}
 }
 
 func stateForErr(err error) status.BridgeState {
@@ -223,15 +291,20 @@ func (c *ZaloClient) eventSender(userID string) (bridgev2.EventSender, error) {
 	if err != nil {
 		return bridgev2.EventSender{}, err
 	}
-	loginID, err := MakeUserLoginID(userID)
-	if err != nil {
-		return bridgev2.EventSender{}, err
+	if c == nil || c.remoteUserID == "" || sender != c.remoteUserID {
+		return bridgev2.EventSender{Sender: sender}, nil
 	}
-	return bridgev2.EventSender{
-		IsFromMe:    c != nil && c.remoteUserID != "" && sender == c.remoteUserID,
-		SenderLogin: loginID,
-		Sender:      sender,
-	}, nil
+	loginID := networkid.UserLoginID("")
+	if c.login != nil {
+		loginID = c.login.ID
+	}
+	if loginID == "" {
+		loginID, err = MakeUserLoginID(string(c.remoteUserID))
+		if err != nil {
+			return bridgev2.EventSender{}, err
+		}
+	}
+	return bridgev2.EventSender{IsFromMe: true, SenderLogin: loginID, Sender: sender}, nil
 }
 
 func unixMillis(ms int64) time.Time {

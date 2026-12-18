@@ -14,6 +14,8 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
+
+	"go.mau.fi/mautrix-zalo/pkg/zalolib"
 )
 
 func (c *ZaloClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (*bridgev2.ChatInfo, error) {
@@ -25,7 +27,13 @@ func (c *ZaloClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (
 	}
 	chat, err := c.session.GetChat(ctx, string(portal.ID))
 	if err != nil {
-		return nil, err
+		if errors.Is(err, ErrNotImplemented) {
+			return nil, err
+		}
+		// Groups and senders who are not friends are not in the friend list,
+		// but a live message still needs a room. Build the minimal chat.
+		zerolog.Ctx(ctx).Debug().Str("chat_id", string(portal.ID)).Str("error", stripQuery(err.Error())).Msg("Chat not in Zalo friend list; using minimal chat info")
+		chat = c.minimalChat(string(portal.ID))
 	}
 	info, err := c.chatInfo(chat)
 	if err != nil {
@@ -43,7 +51,13 @@ func (c *ZaloClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*b
 	}
 	user, err := c.session.GetUser(ctx, string(ghost.ID))
 	if err != nil {
-		return nil, err
+		// Group members and new contacts are not friends; fall back to the
+		// dName seen on their live messages.
+		name := c.knownName(string(ghost.ID))
+		if name == "" || errors.Is(err, ErrNotImplemented) {
+			return nil, err
+		}
+		user = RemoteUser{ID: string(ghost.ID), DisplayName: name}
 	}
 	return c.userInfo(user)
 }
@@ -110,7 +124,70 @@ func (c *ZaloClient) portalKey(chatID string) (networkid.PortalKey, error) {
 	return key, nil
 }
 
+// minimalChat describes a chat the session could not list: a "g" group id
+// becomes a group, anything else a DM with that user.
+func (c *ZaloClient) minimalChat(chatID string) RemoteChat {
+	if zalolib.IsGroupConversationID(chatID) {
+		return RemoteChat{ID: chatID, Kind: ChatKindGroup}
+	}
+	members := []RemoteUser{{ID: chatID, DisplayName: c.knownName(chatID)}}
+	if c != nil && c.remoteUserID != "" && string(c.remoteUserID) != chatID {
+		members = append(members, RemoteUser{ID: string(c.remoteUserID)})
+	}
+	return RemoteChat{ID: chatID, Kind: ChatKindDM, Members: members}
+}
+
+// groupChatInfo builds a group room. The member list is partial (group
+// member listing is not implemented), so it always includes the logged-in
+// user and is never marked full.
+func (c *ZaloClient) groupChatInfo(chat RemoteChat) (*bridgev2.ChatInfo, error) {
+	if !zalolib.IsGroupConversationID(chat.ID) {
+		return nil, fmt.Errorf("zalo: group chat id %q has no %q prefix", chat.ID, zalolib.GroupIDPrefix)
+	}
+	if _, err := MakePortalID(chat.ID); err != nil {
+		return nil, fmt.Errorf("zalo: chat id: %w", err)
+	}
+	roomType := database.RoomTypeDefault
+	info := &bridgev2.ChatInfo{
+		Type: &roomType,
+		Members: &bridgev2.ChatMemberList{
+			IsFull:    false,
+			MemberMap: make(bridgev2.ChatMemberMap, len(chat.Members)+1),
+		},
+	}
+	if chat.Title != "" {
+		title := chat.Title
+		info.Name = &title
+	}
+	members := chat.Members
+	if c != nil && c.remoteUserID != "" {
+		members = append(append([]RemoteUser(nil), members...), RemoteUser{ID: string(c.remoteUserID)})
+	}
+	for _, member := range members {
+		sender, err := c.liveSender(member.ID)
+		if err != nil {
+			return nil, fmt.Errorf("zalo: chat member: %w", err)
+		}
+		if _, ok := info.Members.MemberMap[sender.Sender]; ok {
+			continue
+		}
+		chatMember := bridgev2.ChatMember{EventSender: sender, Membership: event.MembershipJoin}
+		if !sender.IsFromMe && member.DisplayName != "" {
+			userInfo, err := c.userInfo(member)
+			if err != nil {
+				return nil, err
+			}
+			chatMember.UserInfo = userInfo
+		}
+		info.Members.MemberMap[sender.Sender] = chatMember
+	}
+	return info, nil
+}
+
 func (c *ZaloClient) chatInfo(chat RemoteChat) (*bridgev2.ChatInfo, error) {
+	if chat.Kind == ChatKindGroup {
+		return c.groupChatInfo(chat)
+	}
 	if chat.Kind != ChatKindDM {
 		return nil, ErrUnsupportedChat
 	}

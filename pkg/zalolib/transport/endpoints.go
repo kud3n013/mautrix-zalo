@@ -81,8 +81,11 @@ func hasControl(value string) bool {
 }
 
 const (
-	ZPWVer  = "699"
-	ZPWType = "30"
+	ZPWVer = "699"
+	// LPZPWVer is the protocol version used by Zalo's native HTTP message
+	// long-poll endpoint. It is independent of the REST endpoint version.
+	LPZPWVer = "697"
+	ZPWType  = "30"
 
 	CommonParams = "zpw_ver=" + ZPWVer + "&zpw_type=" + ZPWType
 
@@ -100,6 +103,64 @@ const (
 type ServiceEntry struct {
 	Key string
 	URL string
+}
+
+// Command IDs and paths used by the outbound and status APIs. Keep these
+// separate from the desktop message enums and Sync V2 protobuf values.
+const (
+	CmdMessageText        = 11151
+	CmdMessageSticker     = 11154
+	CmdGroupSticker       = 11165
+	CmdMessagePhoto       = 11152
+	CmdGroupPhoto         = 11830
+	CmdMessageShareFile   = 11146
+	CmdGroupShareFile     = 11191
+	CmdMessageVoiceUpload = 12060
+	CmdGroupVoiceUpload   = 12063
+	CmdMessageVoiceMP3    = 11148
+	CmdGroupSendMP3       = 11169
+	CmdMessageRenewLink   = 12094
+	CmdCloudDownload      = 12509
+	CmdGetLastSeen        = 12009
+	CmdMessageDeliveredV2 = 12117
+	CmdMessageSeenV2      = 12118
+	CmdGroupDeliveredV2   = 0
+	CmdGroupSeenV2        = 0
+)
+
+// Endpoint describes one command in Zalo's HTTP API.
+type Endpoint struct {
+	Domain    string
+	Path      string
+	CommandID int
+}
+
+var endpointMap = map[string]Endpoint{
+	"message_text":           {Domain: "chat", Path: "/api/message/sms", CommandID: CmdMessageText},
+	"message_sticker":        {Domain: "chat", Path: "/api/message/sticker", CommandID: CmdMessageSticker},
+	"group_sticker":          {Domain: "group", Path: "/api/group/sticker", CommandID: CmdGroupSticker},
+	"message_photo":          {Domain: "chat", Path: "/api/message/photo", CommandID: CmdMessagePhoto},
+	"group_photo":            {Domain: "group", Path: "/api/group/photo_url", CommandID: CmdGroupPhoto},
+	"message_sharefile_full": {Domain: "chat", Path: "/api/message/sharefile_full", CommandID: CmdMessageShareFile},
+	"group_sharefile_full":   {Domain: "group", Path: "/api/group/sharefile_full", CommandID: CmdGroupShareFile},
+	"message_voice_upload":   {Domain: "file", Path: "/api/message/voice/upload", CommandID: CmdMessageVoiceUpload},
+	"group_voice_upload":     {Domain: "file", Path: "/api/group/voice/upload", CommandID: CmdGroupVoiceUpload},
+	"message_voicemp3":       {Domain: "file", Path: "/api/message/voicemp3", CommandID: CmdMessageVoiceMP3},
+	"group_sendmp3":          {Domain: "file", Path: "/api/group/sendmp3", CommandID: CmdGroupSendMP3},
+	"sticker_detail":         {Domain: "sticker", Path: "/api/message/sticker/sticker_detail"},
+	"message_renewlink":      {Domain: "chat", Path: "/api/message/renewlink", CommandID: CmdMessageRenewLink},
+	"cloud_download":         {Domain: "zcloud", Path: "/api/cm/pc/dl", CommandID: CmdCloudDownload},
+	"get_last_seen":          {Domain: "chat", Path: "/api/preloadconvers/get-last-seen", CommandID: CmdGetLastSeen},
+	"message_deliveredv2":    {Domain: "chat", Path: "/api/message/deliveredv2", CommandID: CmdMessageDeliveredV2},
+	"message_seenv2":         {Domain: "chat", Path: "/api/message/seenv2", CommandID: CmdMessageSeenV2},
+	"group_deliveredv2":      {Domain: "group", Path: "/api/group/deliveredv2", CommandID: CmdGroupDeliveredV2},
+	"group_seenv2":           {Domain: "group", Path: "/api/group/seenv2", CommandID: CmdGroupSeenV2},
+}
+
+// EndpointByName returns a copy of the named protocol endpoint.
+func EndpointByName(name string) (Endpoint, bool) {
+	endpoint, ok := endpointMap[name]
+	return endpoint, ok
 }
 
 var serviceMapV3 = []ServiceEntry{

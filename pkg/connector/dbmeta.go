@@ -31,6 +31,8 @@ type UserLoginMetadata struct {
 	Cookies         map[string]string `json:"cookies,omitempty"`
 	UserID          string            `json:"user_id,omitempty"`
 	DisplayName     string            `json:"display_name,omitempty"`
+	Phone           string            `json:"phone,omitempty"`
+	AvatarURL       string            `json:"avatar_url,omitempty"`
 	SessionMetadata *SessionMetadata  `json:"session_metadata,omitempty"`
 	// SyncIdentity is the base64 Curve25519 private key the phone history
 	// sync identifies this bridge with. It must stay stable across syncs.
@@ -44,6 +46,8 @@ func (m *UserLoginMetadata) CopyFrom(other any) {
 	m.Cookies = cloneCookies(updated.Cookies)
 	m.UserID = updated.UserID
 	m.DisplayName = updated.DisplayName
+	m.Phone = updated.Phone
+	m.AvatarURL = updated.AvatarURL
 	if updated.SyncIdentity != "" {
 		m.SyncIdentity = updated.SyncIdentity
 	}
@@ -75,6 +79,7 @@ func statusRemoteProfile(account RemoteAccount) status.RemoteProfile {
 	return status.RemoteProfile{
 		Username: account.UserID,
 		Name:     account.DisplayName,
+		Phone:    account.Phone,
 	}
 }
 

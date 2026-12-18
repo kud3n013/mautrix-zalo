@@ -158,7 +158,7 @@ func TestSendValidation(t *testing.T) {
 	if err := (SendRequest{Kind: SendMedia, ConversationID: "c1"}).Validate(); !errors.Is(err, ErrUnsupported) {
 		t.Fatal(err)
 	}
-	if err := (SendRequest{Kind: "sticker", ConversationID: "c1"}).Validate(); !errors.Is(err, ErrUnsupported) {
+	if err := (SendRequest{Kind: "sticker", ConversationID: "c1"}).Validate(); err != nil {
 		t.Fatal(err)
 	}
 	quote := ok

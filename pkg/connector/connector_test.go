@@ -21,13 +21,16 @@ func TestOfficialZaloIconEmbedded(t *testing.T) {
 	if len(officialZaloIcon) == 0 {
 		t.Fatal("official Zalo icon was not embedded")
 	}
-	if string(officialZaloIcon[:8]) != "\x89PNG\r\n\x1a\n" {
-		t.Fatalf("embedded icon is not a PNG: %q", officialZaloIcon[:8])
+	if !strings.HasPrefix(string(officialZaloIcon), "<svg") {
+		t.Fatalf("embedded icon is not the official SVG: %q", officialZaloIcon[:32])
 	}
 }
 
 func TestGetName(t *testing.T) {
 	name := (&ZaloConnector{}).GetName()
+	if name.DisplayName != "Zalo" {
+		t.Fatalf("display name = %q, want Zalo", name.DisplayName)
+	}
 	if name.NetworkID != "zalo" || name.BeeperBridgeType != "zalo" || name.DefaultPort != 29342 || name.DefaultCommandPrefix != "!zalo" {
 		t.Fatalf("identity = %+v", name)
 	}
@@ -91,17 +94,31 @@ func TestSubmitCookiesDoesNotOpenASession(t *testing.T) {
 
 func TestNewLoginRowCopiesCookies(t *testing.T) {
 	cookies := map[string]string{SessionCookieName: "sek", "other": "keep"}
-	row, err := newLoginRow(RemoteAccount{UserID: "user-1", DisplayName: "Ada"}, cookies)
+	row, err := newLoginRow(RemoteAccount{UserID: "user-1", DisplayName: "Ada", Phone: "0912345678"}, cookies)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cookies[SessionCookieName] = "changed"
 	meta := row.Metadata.(*UserLoginMetadata)
-	if meta.Cookies[SessionCookieName] != "sek" || meta.UserID != "user-1" {
+	if meta.Cookies[SessionCookieName] != "sek" || meta.UserID != "user-1" || meta.Phone != "0912345678" {
 		t.Fatalf("metadata = %+v", meta)
 	}
 	if _, err := newLoginRow(RemoteAccount{}, cookies); !errors.Is(err, ErrInvalidID) {
 		t.Fatalf("empty user id error = %v", err)
+	}
+}
+
+func TestNewLoginRowRetainsAvatarURLForProfileRefresh(t *testing.T) {
+	row, err := newLoginRow(RemoteAccount{
+		UserID:    "user-1",
+		AvatarURL: "https://ava.zdn.vn/user-1.jpg",
+	}, map[string]string{SessionCookieName: "sek"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := row.Metadata.(*UserLoginMetadata)
+	if meta.AvatarURL != "https://ava.zdn.vn/user-1.jpg" {
+		t.Fatalf("avatar URL = %q, want the Zalo profile avatar URL", meta.AvatarURL)
 	}
 }
 
@@ -138,7 +155,7 @@ func TestHandleMatrixMessage(t *testing.T) {
 	portal := &bridgev2.Portal{Portal: &database.Portal{PortalKey: networkid.PortalKey{ID: "chat-1"}}}
 
 	_, err := client.HandleMatrixMessage(context.Background(), matrixMessage(portal, event.MsgImage, "pic"))
-	if !errors.Is(err, bridgev2.ErrUnsupportedMessageType) {
+	if !errors.Is(err, ErrNotImplemented) {
 		t.Fatalf("image error = %v", err)
 	}
 	_, err = client.HandleMatrixMessage(context.Background(), matrixMessage(portal, event.MsgNotice, "note"))
@@ -343,7 +360,7 @@ func TestCapabilitiesAreNotALiveMessenger(t *testing.T) {
 		t.Fatalf("caps advertise features that are not implemented: %+v", caps)
 	}
 	info, capVersion := (&ZaloConnector{}).GetBridgeInfoVersion()
-	if info != 1 || capVersion != 1 {
+	if info != 2 || capVersion != 1 {
 		t.Fatalf("versions %d %d", info, capVersion)
 	}
 	if roomCaps.Reply != event.CapLevelRejected || roomCaps.ReadReceipts || roomCaps.MaxTextLength != 0 {

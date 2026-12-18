@@ -4,24 +4,38 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"mime"
+	"net/url"
+	"path"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/util/exmime"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+
+	"go.mau.fi/mautrix-zalo/pkg/netpolicy"
+	"go.mau.fi/mautrix-zalo/pkg/zalolib"
 )
 
 var _ bridgev2.BackfillingNetworkAPIWithLimits = (*ZaloClient)(nil)
 
-// GetBackfillMaxBatchCount lets backfill_queue.max_batches_override.dm
-// control how much phone history the queue sends. All portals are DMs.
+// GetBackfillMaxBatchCount lets backfill_queue.max_batches_override.dm (or
+// .group for "g"-prefixed portals) control how much history the queue sends.
 func (c *ZaloClient) GetBackfillMaxBatchCount(ctx context.Context, portal *bridgev2.Portal, task *database.BackfillTask) int {
 	if c == nil || c.login == nil || c.login.Bridge == nil {
 		return 0
+	}
+	if portal != nil && portal.Portal != nil && zalolib.IsGroupConversationID(string(portal.ID)) {
+		return c.login.Bridge.Config.Backfill.Queue.GetOverride("group")
 	}
 	return c.login.Bridge.Config.Backfill.Queue.GetOverride("dm")
 }
@@ -296,4 +310,270 @@ func convertRemoteMessage(msg RemoteMessage) (*bridgev2.ConvertedMessagePart, er
 			Body:    msg.Text,
 		},
 	}, nil
+}
+
+// mediaUploader is the part of bridgev2.MatrixAPI that live media needs.
+type mediaUploader interface {
+	UploadMedia(ctx context.Context, roomID id.RoomID, data []byte, fileName, mimeType string) (id.ContentURIString, *event.EncryptedFileInfo, error)
+}
+
+// mediaFetcher downloads one Zalo media URL and returns the bytes and the
+// server's content type (may be empty).
+type mediaFetcher func(ctx context.Context, rawURL string) ([]byte, string, error)
+
+// maxLiveMediaBytes caps one downloaded attachment.
+const maxLiveMediaBytes = 100 << 20
+
+var errLiveMediaTooLarge = errors.New("zalo: media is larger than the bridge limit")
+
+// liveMediaFetch downloads through netpolicy: HTTPS on port 443 to
+// Zalo-owned hosts only, dialed over IPv4. Errors never include the URL,
+// because media links carry signed parameters.
+var liveMediaFetch mediaFetcher = func(ctx context.Context, rawURL string) ([]byte, string, error) {
+	policy := netpolicy.Policy{AllowZalo: true, Timeout: 2 * time.Minute, MaxBodyBytes: maxLiveMediaBytes + 1}
+	resp, err := policy.Do(ctx, netpolicy.Request{Method: "GET", URL: rawURL})
+	if err != nil {
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			err = uerr.Err
+		}
+		return nil, "", fmt.Errorf("zalo: media download: %s", stripQuery(err.Error()))
+	}
+	if resp.StatusCode != 200 {
+		return nil, "", fmt.Errorf("zalo: media download: HTTP %d", resp.StatusCode)
+	}
+	if len(resp.Body) > maxLiveMediaBytes {
+		return nil, "", errLiveMediaTooLarge
+	}
+	contentType := ""
+	for key, values := range resp.Headers {
+		if strings.EqualFold(key, "Content-Type") && len(values) > 0 {
+			contentType = values[0]
+		}
+	}
+	return resp.Body, contentType, nil
+}
+
+func portalRoomID(portal *bridgev2.Portal) id.RoomID {
+	if portal == nil || portal.Portal == nil {
+		return ""
+	}
+	return portal.MXID
+}
+
+// liveMediaLabels are only used in notices when a file cannot be bridged.
+var liveMediaLabels = map[zalolib.LiveKind]string{
+	zalolib.LiveKindPhoto:  "📷 Photo",
+	zalolib.LiveKindDoodle: "🖌️ Drawing",
+	zalolib.LiveKindGIF:    "🎞️ GIF",
+	zalolib.LiveKindVideo:  "🎬 Video",
+	zalolib.LiveKindVoice:  "🎤 Voice message",
+	zalolib.LiveKindFile:   "📎 File",
+}
+
+func noticePart(body string) *bridgev2.ConvertedMessagePart {
+	return &bridgev2.ConvertedMessagePart{
+		Type:    event.EventMessage,
+		Content: &event.MessageEventContent{MsgType: event.MsgNotice, Body: body},
+	}
+}
+
+// convertLivePart renders one live wire message. Media is downloaded and
+// uploaded as a real Matrix file; when that fails the result is a notice
+// that names the media kind, never a text line with the URL.
+func convertLivePart(ctx context.Context, up mediaUploader, roomID id.RoomID, msg zalolib.LiveMessage, fetch mediaFetcher) *bridgev2.ConvertedMessagePart {
+	switch msg.Kind {
+	case zalolib.LiveKindText, zalolib.LiveKindLink:
+		return &bridgev2.ConvertedMessagePart{
+			Type:    event.EventMessage,
+			Content: &event.MessageEventContent{MsgType: event.MsgText, Body: msg.Text},
+		}
+	case zalolib.LiveKindFriendRequest:
+		return noticePart(friendRequestText(msg.Notice))
+	case zalolib.LiveKindCall:
+		return noticePart(callNoticeText(msg.Notice))
+	}
+	if msg.Kind.IsMedia() {
+		return convertLiveMedia(ctx, up, roomID, msg, fetch)
+	}
+	reason := msg.Unsupported
+	if reason == "" {
+		reason = "message type " + msg.WireType
+	}
+	return noticePart("Unsupported Zalo message: " + reason)
+}
+
+func friendRequestText(n *zalolib.LiveNotice) string {
+	body := "👤 Friend request"
+	if n == nil {
+		return body
+	}
+	if name := strings.TrimSpace(n.Title); name != "" {
+		body += " from " + name
+	}
+	if n.Params != "" {
+		body += " (Zalo user " + n.Params + ")"
+	}
+	if desc := strings.TrimSpace(n.Description); desc != "" {
+		body += ": " + desc
+	}
+	return body
+}
+
+func callNoticeText(n *zalolib.LiveNotice) string {
+	if n == nil {
+		return "📞 Call"
+	}
+	var body string
+	switch n.Action {
+	case zalolib.ActionMissCall:
+		body = "📞 Missed call"
+	case zalolib.ActionCalling:
+		body = "📞 Outgoing call"
+	case zalolib.ActionReceiveCall:
+		body = "📞 Incoming call"
+	default:
+		body = "📞 Call"
+	}
+	if n.DurationSeconds != nil {
+		secs := int64(*n.DurationSeconds + 0.5)
+		body += fmt.Sprintf(" (%d:%02d)", secs/60, secs%60)
+	}
+	return body
+}
+
+func convertLiveMedia(ctx context.Context, up mediaUploader, roomID id.RoomID, msg zalolib.LiveMessage, fetch mediaFetcher) *bridgev2.ConvertedMessagePart {
+	label := liveMediaLabels[msg.Kind]
+	if msg.Media == nil || msg.Media.URL == "" {
+		return noticePart(label + " was not bridged: Zalo sent no download link")
+	}
+	if up == nil || fetch == nil {
+		return noticePart(label + " was not bridged: media upload is unavailable")
+	}
+	data, contentType, err := fetch(ctx, msg.Media.URL)
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Str("error", stripQuery(err.Error())).Str("wire_type", msg.WireType).Msg("Failed to download Zalo media")
+		return noticePart(label + " was not bridged: download from Zalo failed")
+	}
+	mimeType := liveMediaMIME(msg, contentType)
+	fileName := liveMediaFileName(msg, mimeType)
+	mxc, file, err := up.UploadMedia(ctx, roomID, data, fileName, mimeType)
+	if err != nil || (mxc == "" && file == nil) {
+		if err != nil {
+			zerolog.Ctx(ctx).Warn().Err(err).Str("wire_type", msg.WireType).Msg("Failed to upload Zalo media to Matrix")
+		}
+		return noticePart(label + " was not bridged: Matrix upload failed")
+	}
+	content := &event.MessageEventContent{
+		MsgType:  liveMediaMsgType(msg.Kind, mimeType),
+		Body:     fileName,
+		FileName: fileName,
+		Info:     &event.FileInfo{MimeType: mimeType, Size: len(data)},
+	}
+	if file != nil {
+		file.URL = mxc
+		content.File = file
+	} else {
+		content.URL = mxc
+	}
+	if msg.Kind == zalolib.LiveKindVoice {
+		content.MSC1767Audio = &event.MSC1767Audio{}
+		content.MSC3245Voice = &event.MSC3245Voice{}
+	}
+	if caption := liveMediaCaption(msg); caption != "" {
+		content.Body = caption
+	}
+	return &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}
+}
+
+func liveMediaMsgType(kind zalolib.LiveKind, mimeType string) event.MessageType {
+	switch kind {
+	case zalolib.LiveKindPhoto, zalolib.LiveKindDoodle:
+		return event.MsgImage
+	case zalolib.LiveKindGIF:
+		if strings.HasPrefix(mimeType, "video/") {
+			return event.MsgVideo
+		}
+		return event.MsgImage
+	case zalolib.LiveKindVideo:
+		return event.MsgVideo
+	case zalolib.LiveKindVoice:
+		return event.MsgAudio
+	default:
+		return event.MsgFile
+	}
+}
+
+var liveDefaultMIME = map[zalolib.LiveKind]string{
+	zalolib.LiveKindPhoto:  "image/jpeg",
+	zalolib.LiveKindDoodle: "image/png",
+	zalolib.LiveKindGIF:    "image/gif",
+	zalolib.LiveKindVideo:  "video/mp4",
+	zalolib.LiveKindVoice:  "audio/mp4",
+	zalolib.LiveKindFile:   "application/octet-stream",
+}
+
+// liveMediaMIME prefers the server's content type, then the file extension,
+// then a per-kind default.
+func liveMediaMIME(msg zalolib.LiveMessage, contentType string) string {
+	if mediaType, _, err := mime.ParseMediaType(contentType); err == nil && mediaType != "" && mediaType != "application/octet-stream" {
+		return mediaType
+	}
+	ext := ""
+	if msg.Media != nil {
+		if msg.Media.FileExt != "" {
+			ext = "." + strings.TrimPrefix(strings.ToLower(msg.Media.FileExt), ".")
+		} else if u, err := url.Parse(msg.Media.URL); err == nil {
+			ext = strings.ToLower(path.Ext(u.Path))
+		}
+	}
+	if ext != "" {
+		if byExt := mime.TypeByExtension(ext); byExt != "" {
+			if mediaType, _, err := mime.ParseMediaType(byExt); err == nil {
+				return mediaType
+			}
+		}
+	}
+	return liveDefaultMIME[msg.Kind]
+}
+
+func liveMediaFileName(msg zalolib.LiveMessage, mimeType string) string {
+	if msg.Kind == zalolib.LiveKindFile && msg.Media != nil {
+		if name := strings.TrimSpace(msg.Media.Title); name != "" && !strings.ContainsAny(name, "/\\") {
+			return name
+		}
+	}
+	ext := exmime.ExtensionFromMimetype(mimeType)
+	return string(msg.Kind) + "-" + sanitizeFilePart(msg.ID()) + ext
+}
+
+func sanitizeFilePart(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return strconv.Itoa(0)
+	}
+	return b.String()
+}
+
+// liveMediaCaption returns a caption for photo/video/gif when the content
+// object's title is human text rather than a link.
+func liveMediaCaption(msg zalolib.LiveMessage) string {
+	if msg.Media == nil {
+		return ""
+	}
+	switch msg.Kind {
+	case zalolib.LiveKindPhoto, zalolib.LiveKindVideo, zalolib.LiveKindGIF:
+	default:
+		return ""
+	}
+	title := strings.TrimSpace(msg.Media.Title)
+	if title == "" || strings.Contains(title, "://") {
+		return ""
+	}
+	return title
 }

@@ -385,3 +385,723 @@ func (e RemoteEvent) Validate() error {
 		return unsupported("event kind " + string(e.Kind))
 	}
 }
+
+// Wire msgType strings carried by get-last-msgs and socket pushes. These are
+// not cliMsgType send integers, sync-v2 protobuf MsgType numbers, or the
+// desktop's local MSG_* enum. Do not convert between those spaces.
+const (
+	WireTypeText        = "webchat"
+	WireTypePhoto       = "chat.photo"
+	WireTypeDoodle      = "chat.doodle"
+	WireTypeGIF         = "chat.gif"
+	WireTypeVideo       = "chat.video.msg"
+	WireTypeVoice       = "chat.voice"
+	WireTypeFile        = "share.file"
+	WireTypeSticker     = "chat.sticker"
+	WireTypeReaction    = "chat.reaction"
+	WireTypeRecommended = "chat.recommended"
+	WireTypeWebContent  = "chat.webcontent"
+)
+
+// SelfUID is how the wire names the logged-in user in uidFrom and idTo.
+const SelfUID = "0"
+
+// GroupIDPrefix turns a raw group id into a conversation id
+// (the desktop's GROUPID_PREFIX).
+const GroupIDPrefix = "g"
+
+// chat.recommended actions. "recommened" is the client's own spelling.
+const (
+	ActionFriendRequest = "recommened.user"
+	ActionLink          = "recommened.link"
+	ActionCallTime      = "recommened.calltime"
+	ActionMissCall      = "recommened.misscall"
+	ActionCalling       = "recommened.calling"
+	ActionReceiveCall   = "recommened.receivecall"
+)
+
+// IsCallAction reports the four recommened.* call-notice actions.
+func IsCallAction(action string) bool {
+	switch action {
+	case ActionCallTime, ActionMissCall, ActionCalling, ActionReceiveCall:
+		return true
+	}
+	return false
+}
+
+// GroupConversationID returns "g" + the raw group id. An id that already
+// carries the prefix is returned unchanged.
+func GroupConversationID(rawGroupID string) string {
+	if rawGroupID == "" || strings.HasPrefix(rawGroupID, GroupIDPrefix) {
+		return rawGroupID
+	}
+	return GroupIDPrefix + rawGroupID
+}
+
+// IsGroupConversationID reports a "g"-prefixed conversation id. User ids are
+// numeric, so the prefix is unambiguous.
+func IsGroupConversationID(conversationID string) bool {
+	return len(conversationID) > len(GroupIDPrefix) && strings.HasPrefix(conversationID, GroupIDPrefix)
+}
+
+// LiveKind is the bridge's classification of a live wire message.
+type LiveKind string
+
+const (
+	LiveKindText          LiveKind = "text"
+	LiveKindLink          LiveKind = "link"
+	LiveKindPhoto         LiveKind = "photo"
+	LiveKindDoodle        LiveKind = "doodle"
+	LiveKindGIF           LiveKind = "gif"
+	LiveKindVideo         LiveKind = "video"
+	LiveKindVoice         LiveKind = "voice"
+	LiveKindFile          LiveKind = "file"
+	LiveKindReaction      LiveKind = "reaction"
+	LiveKindFriendRequest LiveKind = "friend_request"
+	LiveKindCall          LiveKind = "call"
+	LiveKindUnsupported   LiveKind = "unsupported"
+)
+
+// IsMedia reports kinds whose payload is a downloadable file.
+func (k LiveKind) IsMedia() bool {
+	switch k {
+	case LiveKindPhoto, LiveKindDoodle, LiveKindGIF, LiveKindVideo, LiveKindVoice, LiveKindFile:
+		return true
+	}
+	return false
+}
+
+// LiveMedia is the downloadable part of a media message. URL and ThumbURL are
+// https only; an empty URL means the server did not hand out a link.
+type LiveMedia struct {
+	URL         string
+	ThumbURL    string
+	Title       string
+	Description string
+	FileExt     string
+}
+
+// ReactionTarget is one rMsg entry. MsgID is gMsgID (the server msgId; the
+// wire's "0" is stored as empty). CliMsgID is cMsgID, the cliMsgId, not a
+// timestamp.
+type ReactionTarget struct {
+	MsgID    string
+	CliMsgID string
+	MsgType  string
+}
+
+// ReactionRemove is the rType that removes the sender's reaction.
+const ReactionRemove = -1
+
+// LiveReaction is a parsed chat.reaction content object.
+type LiveReaction struct {
+	Icon    string
+	Type    int64
+	Emoji   string
+	Remove  bool
+	Targets []ReactionTarget
+}
+
+// reactionIcons is the desktop default set (reactionMsgInfo): rType to rIcon.
+var reactionIcons = map[int64]string{
+	0:  ":>",
+	20: ":-h",
+	2:  ":-((",
+	3:  "/-strong",
+	32: ":o",
+	5:  "/-heart",
+}
+
+// reactionEmoji maps the six desktop emoticon tokens to Unicode for Matrix.
+var reactionEmoji = map[string]string{
+	":>":       "\U0001F604", // smile
+	":-h":      "\U0001F606", // haha
+	":-((":     "\U0001F622", // sad
+	"/-strong": "\U0001F44D", // like (default)
+	":o":       "\U0001F62E", // wow
+	"/-heart":  "\u2764\ufe0f",
+}
+
+// ReactionEmoji returns the Matrix emoji for a desktop reaction. The icon
+// token wins; rType is used only when the token is not one of the six.
+// Anything else is not a known reaction and returns false.
+func ReactionEmoji(icon string, rType int64) (string, bool) {
+	if e, ok := reactionEmoji[icon]; ok {
+		return e, true
+	}
+	if token, ok := reactionIcons[rType]; ok {
+		return reactionEmoji[token], true
+	}
+	return "", false
+}
+
+// LiveNotice is a chat.recommended content object turned into a notice.
+// Params is the other user's id for recommened.user. DurationSeconds is
+// content.duration, falling back to params.duration.
+type LiveNotice struct {
+	Action          string
+	Params          string
+	Title           string
+	Description     string
+	DurationSeconds *float64
+}
+
+// LiveMessage is one routed get-last-msgs item. ConversationID is the peer
+// uid for a DM and "g" + raw group id for a group. FromUID and ToUID keep the
+// wire values, including "0". SenderUID is the routed sender: the logged-in
+// user's real uid when FromSelf (empty if unknown), else FromUID.
+type LiveMessage struct {
+	ConversationID  string
+	IsGroup         bool
+	MsgID           string
+	CliMsgID        string
+	FromUID         string
+	ToUID           string
+	SenderUID       string
+	FromSelf        bool
+	DisplayName     string
+	WireType        string
+	Kind            LiveKind
+	TimestampMillis int64
+	Text            string
+	Media           *LiveMedia
+	Reaction        *LiveReaction
+	Notice          *LiveNotice
+	// Unsupported is set when the payload was recognized but cannot be
+	// rendered (unknown wire type, media without a URL, invalid reaction).
+	Unsupported string
+}
+
+// ID is the message id used for Matrix: msgId, else cliMsgId.
+func (m LiveMessage) ID() string {
+	if m.MsgID != "" {
+		return m.MsgID
+	}
+	return m.CliMsgID
+}
+
+// LastMsgsBatch is one parsed get-last-msgs data object.
+type LastMsgsBatch struct {
+	Messages []LiveMessage
+	// Receipts is filled only when the same data object already carries a
+	// delivereds[] or groupSeens[] payload. Nothing is fetched here.
+	Receipts []ReceiptEntry
+	// Dropped counts items with no id or no routable conversation.
+	Dropped int
+	// PageMsgs counts official-account items, which are not routed.
+	PageMsgs int
+}
+
+// ParseLastMsgs routes the decrypted get-last-msgs data object. The server
+// ignores the requested threads, so every item is routed by its own fields:
+// msgs by uidFrom/idTo ("0" is self), groupMsgs to "g" + idTo. Items that
+// cannot be routed are counted, never filed under a guessed chat.
+func ParseLastMsgs(raw json.RawMessage, selfUID string) (LastMsgsBatch, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
+		return LastMsgsBatch{}, invalidf("get-last-msgs data is not an object")
+	}
+	var data struct {
+		Msgs       json.RawMessage `json:"msgs"`
+		GroupMsgs  json.RawMessage `json:"groupMsgs"`
+		PageMsgs   json.RawMessage `json:"pageMsgs"`
+		Delivereds json.RawMessage `json:"delivereds"`
+		GroupSeens json.RawMessage `json:"groupSeens"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return LastMsgsBatch{}, invalidf("get-last-msgs data: %v", err)
+	}
+	var batch LastMsgsBatch
+	for _, list := range []struct {
+		raw   json.RawMessage
+		group bool
+	}{{data.Msgs, false}, {data.GroupMsgs, true}} {
+		items, err := rawArray(list.raw)
+		if err != nil {
+			return LastMsgsBatch{}, err
+		}
+		for _, item := range items {
+			msg, ok := parseLiveItem(item, list.group, selfUID)
+			if !ok {
+				batch.Dropped++
+				continue
+			}
+			batch.Messages = append(batch.Messages, msg)
+		}
+	}
+	pages, err := rawArray(data.PageMsgs)
+	if err != nil {
+		return LastMsgsBatch{}, err
+	}
+	batch.PageMsgs = len(pages)
+	if rawPresent(data.Delivereds) || rawPresent(data.GroupSeens) {
+		receipts, err := parseReceiptLists(data.Delivereds, data.GroupSeens)
+		if err != nil {
+			return LastMsgsBatch{}, err
+		}
+		batch.Receipts = receipts
+	}
+	return batch, nil
+}
+
+func rawArray(raw json.RawMessage) ([]json.RawMessage, error) {
+	if !rawPresent(raw) {
+		return nil, nil
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, invalidf("expected an array: %v", err)
+	}
+	return items, nil
+}
+
+// wireID reads an id field as the wire wrote it. Unlike jsStringish it keeps
+// a literal 0, which is how the wire names the logged-in user.
+func wireID(raw json.RawMessage) string {
+	if s, ok := jsonStringValue(raw); ok {
+		return strings.TrimSpace(s)
+	}
+	if n, ok := jsonInteger(raw); ok && canonicalNumberLiteral(raw, n) {
+		return strconv.FormatInt(n, 10)
+	}
+	return ""
+}
+
+func wireString(obj map[string]json.RawMessage, key string) string {
+	s, _ := jsonStringValue(obj[key])
+	return s
+}
+
+func wireTimestamp(raw json.RawMessage) int64 {
+	var ts int64
+	if n, ok := jsonInteger(raw); ok {
+		ts = n
+	} else if s, ok := jsonStringValue(raw); ok {
+		ts, _ = strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	}
+	if ts > 0 && ts < 100000000000 {
+		ts *= 1000
+	}
+	if ts < 0 {
+		ts = 0
+	}
+	return ts
+}
+
+func parseLiveItem(raw json.RawMessage, group bool, selfUID string) (LiveMessage, bool) {
+	var item map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &item); err != nil || item == nil {
+		return LiveMessage{}, false
+	}
+	msgID, _ := optionalID(item["msgId"])
+	cliMsgID, _ := optionalID(item["cliMsgId"])
+	if msgID == "" && cliMsgID == "" {
+		return LiveMessage{}, false
+	}
+	from := wireID(item["uidFrom"])
+	to := wireID(item["idTo"])
+	isSelf := func(id string) bool { return id == SelfUID || (selfUID != "" && id == selfUID) }
+	msg := LiveMessage{
+		IsGroup:         group,
+		MsgID:           msgID,
+		CliMsgID:        cliMsgID,
+		FromUID:         from,
+		ToUID:           to,
+		DisplayName:     wireString(item, "dName"),
+		TimestampMillis: wireTimestamp(item["ts"]),
+	}
+	if from == "" {
+		return LiveMessage{}, false
+	}
+	msg.FromSelf = isSelf(from)
+	if msg.FromSelf {
+		msg.SenderUID = selfUID
+	} else {
+		msg.SenderUID = from
+	}
+	switch {
+	case group:
+		if to == "" || isSelf(to) {
+			return LiveMessage{}, false
+		}
+		msg.ConversationID = GroupConversationID(to)
+	case to == "":
+		return LiveMessage{}, false
+	case msg.FromSelf && !isSelf(to):
+		msg.ConversationID = to
+	case !msg.FromSelf && isSelf(to):
+		msg.ConversationID = from
+	case msg.FromSelf && isSelf(to):
+		// Send-to-self. The desktop files it under the real uid.
+		if selfUID == "" {
+			return LiveMessage{}, false
+		}
+		msg.ConversationID = selfUID
+	default:
+		return LiveMessage{}, false
+	}
+	if validateOpaqueID(msg.ConversationID, true) != nil || strings.Contains(msg.ConversationID, "/") {
+		return LiveMessage{}, false
+	}
+	msg.WireType, _ = jsonStringValue(item["msgType"])
+	classifyLiveContent(&msg, item["content"])
+	return msg, true
+}
+
+// contentObject decodes content as an object. Some wire types (chat.reaction)
+// carry the object as a JSON string.
+func contentObject(raw json.RawMessage) map[string]json.RawMessage {
+	raw = bytes.TrimSpace(raw)
+	if s, ok := jsonStringValue(raw); ok {
+		raw = []byte(strings.TrimSpace(s))
+	}
+	if len(raw) == 0 || raw[0] != '{' {
+		return nil
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return nil
+	}
+	return obj
+}
+
+func classifyLiveContent(msg *LiveMessage, raw json.RawMessage) {
+	text, isText := jsonStringValue(raw)
+	switch msg.WireType {
+	case "", WireTypeText:
+		if isText && text != "" {
+			msg.Kind = LiveKindText
+			msg.Text = text
+			return
+		}
+		msg.Kind = LiveKindUnsupported
+		msg.Unsupported = "text message without a text body"
+		return
+	case WireTypePhoto, WireTypeDoodle, WireTypeGIF, WireTypeVideo, WireTypeVoice, WireTypeFile:
+		classifyLiveMedia(msg, contentObject(raw))
+		return
+	case WireTypeReaction:
+		classifyLiveReaction(msg, contentObject(raw))
+		return
+	case WireTypeRecommended:
+		classifyRecommended(msg, contentObject(raw))
+		return
+	case WireTypeWebContent:
+		obj := contentObject(raw)
+		if href := httpsOnly(wireString(obj, "href")); href != "" {
+			msg.Kind = LiveKindLink
+			msg.Text = linkText(wireString(obj, "title"), href)
+			return
+		}
+	}
+	msg.Kind = LiveKindUnsupported
+	msg.Unsupported = "message type " + msg.WireType
+}
+
+func linkText(title, href string) string {
+	title = strings.TrimSpace(title)
+	if title == "" || title == href {
+		return href
+	}
+	return title + "\n" + href
+}
+
+func classifyLiveMedia(msg *LiveMessage, obj map[string]json.RawMessage) {
+	switch msg.WireType {
+	case WireTypePhoto:
+		msg.Kind = LiveKindPhoto
+	case WireTypeDoodle:
+		msg.Kind = LiveKindDoodle
+	case WireTypeGIF:
+		msg.Kind = LiveKindGIF
+	case WireTypeVideo:
+		msg.Kind = LiveKindVideo
+	case WireTypeVoice:
+		msg.Kind = LiveKindVoice
+	case WireTypeFile:
+		msg.Kind = LiveKindFile
+	}
+	media := &LiveMedia{
+		Title:       wireString(obj, "title"),
+		Description: wireString(obj, "description"),
+		FileExt:     wireString(obj, "fileExt"),
+	}
+	href := wireString(obj, "href")
+	normal := wireString(obj, "normalUrl")
+	hd := wireString(obj, "hdUrl")
+	ori := wireString(obj, "oriUrl")
+	switch msg.Kind {
+	case LiveKindPhoto, LiveKindDoodle:
+		// Largest rendition first; href is the photo itself on the wire.
+		media.URL = firstHTTPS(ori, hd, normal, href)
+	default:
+		media.URL = firstHTTPS(href, ori, hd, normal)
+	}
+	media.ThumbURL = firstHTTPS(wireString(obj, "thumbUrl"), wireString(obj, "thumb"))
+	if media.FileExt == "" {
+		if params := contentObject(obj["params"]); params != nil {
+			media.FileExt = wireString(params, "fileExt")
+		}
+	}
+	msg.Media = media
+	if obj == nil {
+		msg.Unsupported = msg.WireType + " without a content object"
+	} else if media.URL == "" {
+		msg.Unsupported = msg.WireType + " without an https download URL"
+	}
+}
+
+func classifyLiveReaction(msg *LiveMessage, obj map[string]json.RawMessage) {
+	msg.Kind = LiveKindReaction
+	icon, iconOK := jsonStringValue(obj["rIcon"])
+	rType, typeOK := jsonInteger(obj["rType"])
+	// _safeGetReactionContent: rIcon must be a short string, rType a number.
+	if obj == nil || !iconOK || len(icon) > 32 || !typeOK {
+		msg.Unsupported = "invalid reaction content"
+		return
+	}
+	reaction := &LiveReaction{Icon: icon, Type: rType, Remove: rType == ReactionRemove}
+	if !reaction.Remove {
+		emoji, ok := ReactionEmoji(icon, rType)
+		if !ok {
+			msg.Unsupported = "unknown reaction " + strconv.FormatInt(rType, 10)
+			return
+		}
+		reaction.Emoji = emoji
+	}
+	targets, err := rawArray(obj["rMsg"])
+	if err != nil {
+		msg.Unsupported = "invalid reaction target list"
+		return
+	}
+	for _, rawTarget := range targets {
+		var t map[string]json.RawMessage
+		if json.Unmarshal(rawTarget, &t) != nil {
+			continue
+		}
+		target := ReactionTarget{
+			MsgID:    wireID(t["gMsgID"]),
+			CliMsgID: wireID(t["cMsgID"]),
+			MsgType:  wireID(t["msgType"]),
+		}
+		if target.MsgID == "0" {
+			target.MsgID = ""
+		}
+		if target.CliMsgID == "0" {
+			target.CliMsgID = ""
+		}
+		if target.MsgID == "" && target.CliMsgID == "" {
+			continue
+		}
+		reaction.Targets = append(reaction.Targets, target)
+	}
+	if len(reaction.Targets) == 0 {
+		msg.Unsupported = "reaction without a target message"
+		return
+	}
+	msg.Reaction = reaction
+}
+
+func classifyRecommended(msg *LiveMessage, obj map[string]json.RawMessage) {
+	action := wireString(obj, "action")
+	notice := &LiveNotice{
+		Action:      action,
+		Title:       wireString(obj, "title"),
+		Description: wireString(obj, "description"),
+	}
+	params := obj["params"]
+	if s, ok := jsonStringValue(params); ok {
+		notice.Params = strings.TrimSpace(s)
+	} else {
+		notice.Params = wireID(params)
+	}
+	switch {
+	case action == ActionFriendRequest:
+		msg.Kind = LiveKindFriendRequest
+		msg.Notice = notice
+	case IsCallAction(action):
+		msg.Kind = LiveKindCall
+		if d, ok := jsonNumber(obj["duration"]); ok && d >= 0 {
+			notice.DurationSeconds = &d
+		} else if p := contentObject(params); p != nil {
+			if d, ok := jsonNumber(p["duration"]); ok && d >= 0 {
+				notice.DurationSeconds = &d
+			}
+		}
+		// params is a JSON blob for calls, not a user id.
+		notice.Params = ""
+		msg.Notice = notice
+	case action == ActionLink:
+		if href := httpsOnly(wireString(obj, "href")); href != "" {
+			msg.Kind = LiveKindLink
+			msg.Text = linkText(notice.Title, href)
+			return
+		}
+		msg.Kind = LiveKindUnsupported
+		msg.Unsupported = "link without an https URL"
+	default:
+		msg.Kind = LiveKindUnsupported
+		if action == "" {
+			msg.Unsupported = "chat.recommended without an action"
+		} else {
+			msg.Unsupported = "chat.recommended action " + action
+		}
+	}
+}
+
+// MessageStatus is the desktop bubble status (MSG_SENT..MSG_READ). It is a
+// local UI enum: never send it and never compare it with cliMsgType.
+type MessageStatus int
+
+const (
+	StatusOther     MessageStatus = -1
+	StatusSent      MessageStatus = 1
+	StatusDelivered MessageStatus = 2
+	StatusSeen      MessageStatus = 3
+	StatusRead      MessageStatus = 4
+)
+
+// ReceiptEntry is one reduced get-last-seen row (getDeliveredsFromData).
+// ConversationID is "g" + groupId when groupId is set, else threadId, else
+// deliveredUids[0]. groupSeens rows are forced to Seen.
+type ReceiptEntry struct {
+	ConversationID string
+	IsGroup        bool
+	MsgID          string
+	CliMsgID       string
+	Seen           bool
+	SeenUIDs       []string
+	DeliveredUIDs  []string
+}
+
+// Status returns the bubble status for one reader. A DM row with seen set
+// and no seenUids counts as seen by the peer (the conversation id).
+func (r ReceiptEntry) Status(uid string) MessageStatus {
+	for _, s := range r.SeenUIDs {
+		if s == uid {
+			return StatusSeen
+		}
+	}
+	if r.Seen && !r.IsGroup && len(r.SeenUIDs) == 0 && uid == r.ConversationID {
+		return StatusSeen
+	}
+	for _, d := range r.DeliveredUIDs {
+		if d == uid {
+			return StatusDelivered
+		}
+	}
+	return StatusSent
+}
+
+// Readers lists uids that have seen the message.
+func (r ReceiptEntry) Readers() []string {
+	if len(r.SeenUIDs) > 0 {
+		return append([]string(nil), r.SeenUIDs...)
+	}
+	if r.Seen && !r.IsGroup && r.ConversationID != "" {
+		return []string{r.ConversationID}
+	}
+	return nil
+}
+
+// DeliveredOnly lists uids with a delivered receipt and no seen receipt.
+func (r ReceiptEntry) DeliveredOnly() []string {
+	var out []string
+	for _, uid := range r.DeliveredUIDs {
+		if r.Status(uid) == StatusDelivered {
+			out = append(out, uid)
+		}
+	}
+	return out
+}
+
+// ParseLastSeen reduces a get-last-seen data object: delivereds[] and
+// groupSeens[], each {msgId, cliMsgId, seen, seenUids[], deliveredUids[],
+// groupId|threadId}.
+func ParseLastSeen(raw json.RawMessage) ([]ReceiptEntry, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' || !json.Valid(raw) {
+		return nil, invalidf("get-last-seen data is not an object")
+	}
+	var data struct {
+		Delivereds json.RawMessage `json:"delivereds"`
+		GroupSeens json.RawMessage `json:"groupSeens"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, invalidf("get-last-seen data: %v", err)
+	}
+	return parseReceiptLists(data.Delivereds, data.GroupSeens)
+}
+
+func parseReceiptLists(delivereds, groupSeens json.RawMessage) ([]ReceiptEntry, error) {
+	var out []ReceiptEntry
+	for _, list := range []struct {
+		raw       json.RawMessage
+		groupSeen bool
+	}{{delivereds, false}, {groupSeens, true}} {
+		items, err := rawArray(list.raw)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if entry, ok := parseReceiptItem(item, list.groupSeen); ok {
+				out = append(out, entry)
+			}
+		}
+	}
+	return out, nil
+}
+
+func parseReceiptItem(raw json.RawMessage, groupSeen bool) (ReceiptEntry, bool) {
+	var item map[string]json.RawMessage
+	if json.Unmarshal(raw, &item) != nil || item == nil {
+		return ReceiptEntry{}, false
+	}
+	msgID, _ := optionalID(item["msgId"])
+	cliMsgID, _ := optionalID(item["cliMsgId"])
+	if msgID == "" && cliMsgID == "" {
+		return ReceiptEntry{}, false
+	}
+	entry := ReceiptEntry{
+		MsgID:         msgID,
+		CliMsgID:      cliMsgID,
+		SeenUIDs:      wireIDList(item["seenUids"]),
+		DeliveredUIDs: wireIDList(item["deliveredUids"]),
+	}
+	seen := item["seen"]
+	entry.Seen = groupSeen || (rawPresent(seen) && !jsonFalsy(seen))
+	groupID := wireID(item["groupId"])
+	if groupID == "0" {
+		groupID = ""
+	}
+	switch {
+	case groupID != "":
+		entry.ConversationID = GroupConversationID(groupID)
+		entry.IsGroup = true
+	case groupSeen:
+		return ReceiptEntry{}, false
+	default:
+		entry.ConversationID = wireID(item["threadId"])
+		if entry.ConversationID == "" && len(entry.DeliveredUIDs) > 0 {
+			entry.ConversationID = entry.DeliveredUIDs[0]
+		}
+	}
+	if entry.ConversationID == "" || validateOpaqueID(entry.ConversationID, true) != nil {
+		return ReceiptEntry{}, false
+	}
+	return entry, true
+}
+
+func wireIDList(raw json.RawMessage) []string {
+	items, err := rawArray(raw)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if id := wireID(item); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}

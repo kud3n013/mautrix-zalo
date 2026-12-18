@@ -17,7 +17,7 @@ func (z *ZaloConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (z *ZaloConnector) GetBridgeInfoVersion() (info, capabilities int) {
-	return 1, 1
+	return 2, 1
 }
 
 // roomCaps advertises only the Matrix features the current HTTP client can

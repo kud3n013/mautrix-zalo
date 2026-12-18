@@ -6,18 +6,22 @@ import (
 	"context"
 	"fmt"
 
+	"go.mau.fi/mautrix-zalo/pkg/zalolib"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/event"
 )
 
+// matrixMediaSender is optional so the Matrix adapter can expose the concrete
+// outbound protocol operation without changing the receive/session interface.
+// A live transport implements this in its own branch.
+type matrixMediaSender interface {
+	SendMedia(context.Context, string, zalolib.SendRequest) (RemoteMessage, error)
+}
+
 func (c *ZaloClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (*bridgev2.MatrixMessageResponse, error) {
-	if msg == nil || msg.Content == nil || msg.Content.MsgType != event.MsgText {
-		msgType := event.MessageType("")
-		if msg != nil && msg.Content != nil {
-			msgType = msg.Content.MsgType
-		}
-		return nil, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, msgType)
+	if msg == nil || msg.Content == nil {
+		return nil, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, event.MessageType(""))
 	}
 	if c == nil || c.session == nil {
 		return nil, ErrNotImplemented
@@ -25,7 +29,25 @@ func (c *ZaloClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 	if msg.Portal == nil || msg.Portal.Portal == nil || msg.Portal.ID == "" {
 		return nil, fmt.Errorf("zalo: outbound message is missing a portal id")
 	}
-	sent, err := c.session.SendText(ctx, string(msg.Portal.ID), msg.Content.Body)
+
+	var sent RemoteMessage
+	var err error
+	switch msg.Content.MsgType {
+	case event.MsgText:
+		sent, err = c.session.SendText(ctx, string(msg.Portal.ID), msg.Content.Body)
+	case event.MsgImage, event.MsgFile, event.MsgAudio, event.MsgVideo, event.MessageType("m.sticker"):
+		request, requestErr := matrixMediaRequest(msg.Content, string(msg.Portal.ID))
+		if requestErr != nil {
+			return nil, requestErr
+		}
+		media, ok := c.session.(matrixMediaSender)
+		if !ok {
+			return nil, ErrNotImplemented
+		}
+		sent, err = media.SendMedia(ctx, string(msg.Portal.ID), request)
+	default:
+		return nil, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, msg.Content.MsgType)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -57,6 +79,32 @@ func (c *ZaloClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 		},
 		StreamOrder: sentAt.UnixMilli(),
 	}, nil
+}
+
+func matrixMediaRequest(content *event.MessageEventContent, conversationID string) (zalolib.SendRequest, error) {
+	request := zalolib.SendRequest{
+		ConversationID: conversationID,
+		MediaURL:       string(content.URL),
+		FileName:       content.GetFileName(),
+	}
+	switch content.MsgType {
+	case event.MsgImage:
+		request.Kind = zalolib.SendPhoto
+	case event.MsgFile:
+		request.Kind = zalolib.SendFile
+	case event.MsgAudio:
+		request.Kind = zalolib.SendVoice
+	case event.MessageType("m.sticker"):
+		request.Kind = zalolib.SendSticker
+	case event.MsgVideo:
+		return zalolib.SendRequest{}, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, content.MsgType)
+	default:
+		return zalolib.SendRequest{}, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, content.MsgType)
+	}
+	if err := request.Validate(); err != nil {
+		return zalolib.SendRequest{}, err
+	}
+	return request, nil
 }
 
 func (c *ZaloClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.MatrixReadReceipt) error {

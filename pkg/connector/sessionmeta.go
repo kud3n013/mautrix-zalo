@@ -12,19 +12,21 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"go.mau.fi/mautrix-zalo/pkg/zalolib"
 	"go.mau.fi/mautrix-zalo/pkg/zalolib/transport"
 )
 
 var ErrIncompleteSession = fmt.Errorf("zalo: incomplete session")
 
 type SessionMetadata struct {
-	ZpwSek       string     `json:"zpw_sek,omitempty"`
-	ZpwEnk       string     `json:"zpw_enk,omitempty"`
-	SecretKeyB64 string     `json:"secret_key_b64,omitempty"`
-	IMEI         string     `json:"imei,omitempty"`
-	ComputerName string     `json:"computer_name,omitempty"`
-	UIN          string     `json:"uin,omitempty"`
-	ServiceMap   ServiceMap `json:"service_map,omitempty"`
+	ZpwSek       string          `json:"zpw_sek,omitempty"`
+	ZpwEnk       string          `json:"zpw_enk,omitempty"`
+	SecretKeyB64 string          `json:"secret_key_b64,omitempty"`
+	IMEI         string          `json:"imei,omitempty"`
+	ComputerName string          `json:"computer_name,omitempty"`
+	UIN          string          `json:"uin,omitempty"`
+	Profile      zalolib.Profile `json:"profile,omitempty"`
+	ServiceMap   ServiceMap      `json:"service_map,omitempty"`
 }
 
 type ServiceMap struct {
@@ -42,6 +44,7 @@ type ServiceMap struct {
 	SyncAction   []string `json:"sync_action,omitempty"`
 	Auth         []string `json:"auth,omitempty"`
 	WPAChat      []string `json:"wpa_chat,omitempty"`
+	LPChat       []string `json:"lp_chat,omitempty"`
 	WS           []string `json:"ws,omitempty"`
 }
 
@@ -95,6 +98,7 @@ func (m ServiceMap) Validate() error {
 		ws   bool
 	}{
 		{"file", m.File, false}, {"sticker", m.Sticker, false}, {"label", m.Label, false}, {"voice_call", m.VoiceCall, false}, {"group_cloud_message", m.CloudMessage, false}, {"zwid", m.ZWID, false}, {"sync_action", m.SyncAction, false}, {"auth", m.Auth, false}, {"wpa_chat", m.WPAChat, false}, {"ws", m.WS, true},
+		{"lp_chat", m.LPChat, false},
 	}
 	for _, slot := range optional {
 		if len(slot.urls) > 0 && validateServiceURLs(slot.urls, slot.ws) != nil {
@@ -184,6 +188,7 @@ func (m ServiceMap) clone() ServiceMap {
 	out.SyncAction = cloneStrings(m.SyncAction)
 	out.Auth = cloneStrings(m.Auth)
 	out.WPAChat = cloneStrings(m.WPAChat)
+	out.LPChat = cloneStrings(m.LPChat)
 	out.WS = cloneStrings(m.WS)
 	return out
 }

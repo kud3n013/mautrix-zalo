@@ -133,6 +133,7 @@ func (l *CookieLogin) SubmitCookies(ctx context.Context, cookies map[string]stri
 	}
 	connectNewLogin(ul.Bridge.BackgroundCtx, ul.Client)
 	startLoginPhoneSync(l.Main, ul.Client)
+	_ = refreshRemoteProfile(ctx, ul, session)
 	name := account.DisplayName
 	if name == "" {
 		name = account.UserID
@@ -171,6 +172,35 @@ func newLoginRow(account RemoteAccount, cookies map[string]string) (*database.Us
 			Cookies:     cloneCookies(cookies),
 			UserID:      account.UserID,
 			DisplayName: account.DisplayName,
+			Phone:       account.Phone,
+			AvatarURL:   account.AvatarURL,
 		},
 	}, nil
+}
+
+// remoteAvatarProvider is implemented by liveSession. Keeping the upload here
+// preserves the bridge's normal remote-profile refresh path and makes a blank
+// or failed avatar fetch unable to erase an existing profile avatar.
+type remoteAvatarProvider interface {
+	avatarForUpload(context.Context) ([]byte, string, string, error)
+}
+
+func refreshRemoteProfile(ctx context.Context, login *bridgev2.UserLogin, session Session) error {
+	provider, ok := session.(remoteAvatarProvider)
+	if !ok || login == nil || login.Bridge == nil || login.Bridge.Bot == nil {
+		return nil
+	}
+	data, mimeType, fileName, err := provider.avatarForUpload(ctx)
+	if err != nil || len(data) == 0 {
+		return err
+	}
+	avatar, _, err := login.Bridge.Bot.UploadMedia(ctx, "", data, fileName, mimeType)
+	if err != nil || avatar == "" {
+		return err
+	}
+	login.RemoteProfile.Avatar = avatar
+	if login.Bridge.DB != nil {
+		return login.Save(ctx)
+	}
+	return nil
 }

@@ -104,3 +104,33 @@ func TestTrustedRedirectCap(t *testing.T) {
 		t.Fatal("redirect cap did not fail closed")
 	}
 }
+
+func TestOutboundEndpointTable(t *testing.T) {
+	want := map[string]struct {
+		path string
+		cmd  int
+	}{
+		"message_sticker":        {"/api/message/sticker", CmdMessageSticker},
+		"group_sticker":          {"/api/group/sticker", CmdGroupSticker},
+		"message_photo":          {"/api/message/photo", CmdMessagePhoto},
+		"group_photo":            {"/api/group/photo_url", CmdGroupPhoto},
+		"message_sharefile_full": {"/api/message/sharefile_full", CmdMessageShareFile},
+		"group_sharefile_full":   {"/api/group/sharefile_full", CmdGroupShareFile},
+		"message_voice_upload":   {"/api/message/voice/upload", CmdMessageVoiceUpload},
+		"group_voice_upload":     {"/api/group/voice/upload", CmdGroupVoiceUpload},
+		"message_voicemp3":       {"/api/message/voicemp3", CmdMessageVoiceMP3},
+		"group_sendmp3":          {"/api/group/sendmp3", CmdGroupSendMP3},
+		"sticker_detail":         {"/api/message/sticker/sticker_detail", 0},
+		"message_renewlink":      {"/api/message/renewlink", CmdMessageRenewLink},
+		"cloud_download":         {"/api/cm/pc/dl", CmdCloudDownload},
+		"get_last_seen":          {"/api/preloadconvers/get-last-seen", CmdGetLastSeen},
+		"message_deliveredv2":    {"/api/message/deliveredv2", CmdMessageDeliveredV2},
+		"message_seenv2":         {"/api/message/seenv2", CmdMessageSeenV2},
+	}
+	for name, expected := range want {
+		got, ok := EndpointByName(name)
+		if !ok || got.Path != expected.path || got.CommandID != expected.cmd {
+			t.Fatalf("%s = %+v, want %s/%d", name, got, expected.path, expected.cmd)
+		}
+	}
+}

@@ -142,6 +142,43 @@ func encodeConversationChunk(convs ...Conversation) []byte {
 }
 
 func encodeMessageChunk(partition string, msgs ...Message) []byte {
+	return encodeMessageChunkParts(Partition{ID: partition, Messages: msgs})
+}
+
+func encodeMessageChunkParts(parts ...Partition) []byte {
+	out := pbVarField(nil, 1, 1)
+	for _, p := range parts {
+		out = pbField(out, 2, encodePartition(p.ID, p.Messages...))
+	}
+	return out
+}
+
+func encodeAttach(a Attach) []byte {
+	var att []byte
+	if a.Action != "" {
+		att = pbField(att, 3, []byte(a.Action))
+	}
+	if a.Params != "" {
+		att = pbField(att, 4, []byte(a.Params))
+	}
+	att = pbField(att, 5, []byte(a.Title))
+	att = pbField(att, 6, []byte(a.Href))
+	if a.Thumb != "" {
+		att = pbField(att, 7, []byte(a.Thumb))
+	}
+	if a.Description != "" {
+		att = pbField(att, 8, []byte(a.Description))
+	}
+	if a.CatID != 0 {
+		att = pbVarField(att, 9, uint64(a.CatID))
+	}
+	if a.ID != 0 {
+		att = pbVarField(att, 10, uint64(a.ID))
+	}
+	return att
+}
+
+func encodePartition(partition string, msgs ...Message) []byte {
 	part := pbField(nil, 1, []byte(partition))
 	for _, m := range msgs {
 		rec := pbField(nil, 1, []byte(m.SenderID))
@@ -153,15 +190,13 @@ func encodeMessageChunk(partition string, msgs ...Message) []byte {
 		if m.Meta != nil {
 			var meta []byte
 			for _, a := range m.Meta.Attachs {
-				att := pbField(nil, 5, []byte(a.Title))
-				att = pbField(att, 6, []byte(a.Href))
-				meta = pbField(meta, 1, att)
+				meta = pbField(meta, 1, encodeAttach(a))
 			}
 			rec = pbField(rec, 8, meta)
 		}
 		part = pbField(part, 2, rec)
 	}
-	return pbField(pbVarField(nil, 1, 1), 2, part)
+	return part
 }
 
 func TestRunnerEndToEndWithGoldenSession(t *testing.T) {
@@ -193,16 +228,23 @@ func TestRunnerEndToEndWithGoldenSession(t *testing.T) {
 	}
 	const peerGlobal = "ABCDEFGHJKLMNP"
 	const selfGlobal = "SELFGLOBALID99"
+	const groupGlobal = "GROUPGLOBALID1"
+	const memberGlobal = "MEMBERGLOBAL77"
 	convChunk := encodeConversationChunk(
 		Conversation{ConvID: peerGlobal, ConvType: 1, LastTS: 1700000000500, LastGlobalID: "77"},
 		Conversation{ConvID: "group_GROUPGLOBALID1", ConvType: 2, LastTS: 1700000000400, LastGlobalID: "76"},
 	)
-	msgChunk := encodeMessageChunk("oneone/"+peerGlobal,
-		Message{SenderID: peerGlobal, ClientID: 11, MsgType: 0, Timestamp: 1700000000100, GlobalID: "501", Content: "hi"},
-		Message{SenderID: selfGlobal, ClientID: 12, MsgType: 0, Timestamp: 1700000000200, GlobalID: "502", Content: "yo"},
-		Message{SenderID: "ZZZZZZZZZZZZZZ", ClientID: 13, MsgType: 0, Timestamp: 1700000000300, GlobalID: "503", Content: "who"},
-		Message{SenderID: peerGlobal, ClientID: 14, MsgType: 3, Timestamp: 1700000000400, GlobalID: "504",
-			Meta: &MetaData{Attachs: []Attach{{Title: "cat", Href: "https://f.zdn.vn/jxl/a/b.jxl"}}}},
+	msgChunk := encodeMessageChunkParts(
+		Partition{ID: "oneone/" + peerGlobal, Messages: []Message{
+			{SenderID: peerGlobal, ClientID: 11, MsgType: 0, Timestamp: 1700000000100, GlobalID: "501", Content: "hi"},
+			{SenderID: selfGlobal, ClientID: 12, MsgType: 0, Timestamp: 1700000000200, GlobalID: "502", Content: "yo"},
+			{SenderID: "ZZZZZZZZZZZZZZ", ClientID: 13, MsgType: 0, Timestamp: 1700000000300, GlobalID: "503", Content: "who"},
+			{SenderID: peerGlobal, ClientID: 14, MsgType: 3, Timestamp: 1700000000400, GlobalID: "504",
+				Meta: &MetaData{Attachs: []Attach{{Title: "cat", Href: "https://f.zdn.vn/jxl/a/b.jxl"}}}},
+		}},
+		Partition{ID: "group/" + groupGlobal, Messages: []Message{
+			{SenderID: memberGlobal, ClientID: 21, MsgType: 0, Timestamp: 1700000000350, GlobalID: "601", Content: "hello group"},
+		}},
 	)
 	api := &fakeAPI{
 		blobs: map[string][]byte{
@@ -210,7 +252,7 @@ func TestRunnerEndToEndWithGoldenSession(t *testing.T) {
 			"https://f.zdn.vn/conv":  frameBlob(seal(zstdCompress(t, convChunk), 1)),
 			"https://f.zdn.vn/msg-a": frameBlob(seal(msgChunk[:len(msgChunk)/2], 2), seal(msgChunk[len(msgChunk)/2:], 3)),
 		},
-		ids: map[string]string{peerGlobal: "1111", selfGlobal: "9999"},
+		ids: map[string]string{peerGlobal: "1111", selfGlobal: "9999", groupGlobal: "5555", memberGlobal: "7777"},
 	}
 	runner := NewRunner(api, zerolog.Nop())
 	var conn *fakeConn
@@ -235,7 +277,8 @@ func TestRunnerEndToEndWithGoldenSession(t *testing.T) {
 				return
 			}
 			queries := req["queries"].([]any)
-			if len(queries) != 1 || queries[0].(map[string]any)["partition"] != "oneone/"+peerGlobal {
+			if len(queries) != 2 || queries[0].(map[string]any)["partition"] != "oneone/"+peerGlobal ||
+				queries[1].(map[string]any)["partition"] != "group/"+groupGlobal {
 				t.Errorf("unexpected message queries: %v", queries)
 			}
 			// Message batch first: it must wait for the metadata session record.
@@ -289,11 +332,14 @@ func TestRunnerEndToEndWithGoldenSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if res.Conversations != 1 || res.Messages != 3 || res.Dropped != 1 {
+	if res.Conversations != 2 || res.Messages != 4 || res.Dropped != 1 || res.Drops.UnresolvedSender != 1 {
 		t.Fatalf("result = %+v", res)
 	}
-	if len(got) != 3 {
+	if len(got) != 4 {
 		t.Fatalf("messages = %+v", got)
+	}
+	if g := got[3]; g.ThreadID != "g5555" || !g.IsGroup || g.GroupID != "5555" || g.SenderID != "7777" || g.FromSelf || g.Text != "hello group" {
+		t.Errorf("group = %+v", g)
 	}
 	if got[0].ThreadID != "1111" || got[0].SenderID != "1111" || got[0].FromSelf || got[0].Text != "hi" || got[0].MsgID != "501" {
 		t.Errorf("incoming = %+v", got[0])

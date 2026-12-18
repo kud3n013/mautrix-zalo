@@ -267,8 +267,8 @@ func (c *ZaloClient) userInfo(user RemoteUser) (*bridgev2.UserInfo, error) {
 	}
 	name := cfg.FormatDisplayname(user.DisplayName, string(userID))
 	return &bridgev2.UserInfo{
-		Identifiers: []string{string(userID)},
-		Name:        ptr.Ptr(name),
-		Avatar:      c.avatarForUser(user),
+		Identifiers:  []string{string(userID)},
+		Name:         ptr.Ptr(name),
+		ExtraUpdates: c.ghostAvatarUpdate(user),
 	}, nil
 }

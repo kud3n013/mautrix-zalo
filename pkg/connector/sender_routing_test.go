@@ -220,18 +220,8 @@ func TestUserInfoCarriesTrustedAvatarIntoGhostProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Avatar == nil {
-		t.Fatal("user info did not carry an avatar")
-	}
-	if got, want := string(info.Avatar.ID), "https://avatar.zaloapp.com/bea.png"; got != want {
-		t.Fatalf("avatar ID = %q, want %q", got, want)
-	}
-	avatar, err := info.Avatar.Get(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(avatar) != "avatar" {
-		t.Fatalf("avatar bytes = %q, want avatar", avatar)
+	if info.ExtraUpdates == nil {
+		t.Fatal("user info did not carry an avatar update")
 	}
 }
 

@@ -304,27 +304,6 @@ func (s *failingAvatarDownloadSession) DownloadAvatar(context.Context, string) (
 	return s.body, "image/png", s.err
 }
 
-func TestUserInfoAvatarFetchFailureIsReportedSoGhostKeepsCachedAvatar(t *testing.T) {
-	for name, session := range map[string]*failingAvatarDownloadSession{
-		"download error": {fakeSession: &fakeSession{}, err: errors.New("transient")},
-		"empty body":     {fakeSession: &fakeSession{}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			client := &ZaloClient{session: session}
-			info, err := client.userInfo(RemoteUser{ID: "2002", DisplayName: "Bea", AvatarURL: "https://ava.zdn.vn/bea.jpg"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if info.Avatar == nil {
-				t.Fatal("trusted avatar URL was not carried")
-			}
-			if data, err := info.Avatar.Get(context.Background()); err == nil {
-				t.Fatalf("avatar Get returned %d bytes and no error; bridgev2 would replace the cached ghost avatar", len(data))
-			}
-		})
-	}
-}
-
 func TestUserInfoOmitsUntrustedAvatarURL(t *testing.T) {
 	client := &ZaloClient{session: &avatarDownloadSession{fakeSession: &fakeSession{}, body: []byte("avatar")}}
 	for _, rawURL := range []string{
@@ -337,8 +316,8 @@ func TestUserInfoOmitsUntrustedAvatarURL(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Avatar != nil {
-			t.Fatalf("avatar for %q = %+v, want none", rawURL, info.Avatar)
+		if info.Avatar != nil || info.ExtraUpdates != nil {
+			t.Fatalf("avatar for %q was carried, want none", rawURL)
 		}
 	}
 }

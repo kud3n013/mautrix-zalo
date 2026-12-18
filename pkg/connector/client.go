@@ -4,6 +4,7 @@ package connector
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"go.mau.fi/mautrix-zalo/pkg/zalolib/transport"
+	"go.mau.fi/util/exmime"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
@@ -50,14 +52,30 @@ type ZaloClient struct {
 	seenMessages  map[string]struct{}
 	baselineReady bool
 	phoneSync     phoneSyncState
+	avatarMu      sync.Mutex
+	avatarFailed  map[string]time.Time
 }
 
 type remoteAvatarDownloader interface {
 	DownloadAvatar(context.Context, string) ([]byte, string, error)
 }
 
-func (c *ZaloClient) avatarForUser(user RemoteUser) *bridgev2.Avatar {
+const (
+	ghostAvatarTimeout = 15 * time.Second
+	ghostAvatarBackoff = 30 * time.Minute
+)
+
+// ghostAvatarUpdate returns a ghost ExtraUpdates hook that sets a contact's
+// avatar. bridgev2's own Avatar.Get path uploads with the ghost's intent,
+// which hungryserv rejects (media/create as a ghost fails with a FOREIGN KEY
+// error), so the image is uploaded by the bridge bot and only the resulting
+// MXC is applied to the ghost. The logged-in account gets no ghost avatar.
+// A failed download keeps the cached avatar and is not retried for a while.
+func (c *ZaloClient) ghostAvatarUpdate(user RemoteUser) bridgev2.ExtraUpdater[*bridgev2.Ghost] {
 	if c == nil || c.session == nil || user.AvatarURL == "" || !transport.TrustedZaloDownloadURL(user.AvatarURL) {
+		return nil
+	}
+	if c.remoteUserID != "" && user.ID == string(c.remoteUserID) {
 		return nil
 	}
 	downloader, ok := c.session.(remoteAvatarDownloader)
@@ -65,17 +83,68 @@ func (c *ZaloClient) avatarForUser(user RemoteUser) *bridgev2.Avatar {
 		return nil
 	}
 	avatarURL := user.AvatarURL
-	return &bridgev2.Avatar{
-		ID: networkid.AvatarID(avatarURL),
-		Get: func(ctx context.Context) ([]byte, error) {
-			data, _, err := downloader.DownloadAvatar(ctx, avatarURL)
-			if err == nil && len(data) == 0 {
-				// bridgev2 would upload and publish the empty body.
-				err = errors.New("zalo: avatar download returned no data")
-			}
-			return data, err
-		},
+	avatarID := networkid.AvatarID(avatarURL)
+	return func(ctx context.Context, ghost *bridgev2.Ghost) bool {
+		if ghost == nil || ghost.Ghost == nil || (ghost.AvatarID == avatarID && ghost.AvatarMXC != "") {
+			return false
+		}
+		if c.avatarBackingOff(avatarURL) {
+			return false
+		}
+		bot := c.bridgeBot()
+		if bot == nil {
+			return false
+		}
+		fetchCtx, cancel := context.WithTimeout(ctx, ghostAvatarTimeout)
+		data, mimeType, err := downloader.DownloadAvatar(fetchCtx, avatarURL)
+		cancel()
+		if err == nil && len(data) == 0 {
+			err = errors.New("zalo: avatar download returned no data")
+		}
+		if err != nil {
+			c.markAvatarFailed(avatarURL)
+			zerolog.Ctx(ctx).Debug().Str("error", stripQuery(err.Error())).Msg("Failed to download Zalo contact avatar")
+			return false
+		}
+		hash := sha256.Sum256(data)
+		if hash == ghost.AvatarHash && ghost.AvatarMXC != "" {
+			ghost.AvatarID = avatarID
+			return true
+		}
+		if sniffed := sniffImageMIME(data); strings.HasPrefix(sniffed, "image/") {
+			mimeType = sniffed
+		}
+		mxc, _, err := bot.UploadMedia(ctx, "", data, "avatar"+exmime.ExtensionFromMimetype(mimeType), mimeType)
+		if err != nil || mxc == "" {
+			c.markAvatarFailed(avatarURL)
+			zerolog.Ctx(ctx).Warn().AnErr("error", err).Msg("Failed to upload Zalo contact avatar")
+			return false
+		}
+		return ghost.UpdateAvatar(ctx, &bridgev2.Avatar{ID: avatarID, MXC: mxc, Hash: hash})
 	}
+}
+
+func (c *ZaloClient) bridgeBot() bridgev2.MatrixAPI {
+	if c == nil || c.login == nil || c.login.Bridge == nil {
+		return nil
+	}
+	return c.login.Bridge.Bot
+}
+
+func (c *ZaloClient) avatarBackingOff(avatarURL string) bool {
+	c.avatarMu.Lock()
+	defer c.avatarMu.Unlock()
+	failed, ok := c.avatarFailed[avatarURL]
+	return ok && time.Since(failed) < ghostAvatarBackoff
+}
+
+func (c *ZaloClient) markAvatarFailed(avatarURL string) {
+	c.avatarMu.Lock()
+	defer c.avatarMu.Unlock()
+	if c.avatarFailed == nil {
+		c.avatarFailed = make(map[string]time.Time)
+	}
+	c.avatarFailed[avatarURL] = time.Now()
 }
 
 var (

@@ -4,6 +4,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -92,6 +93,62 @@ func TestGhostAvatarFailureKeepsCachedAvatarAndBacksOff(t *testing.T) {
 				t.Fatalf("downloads = %d, want 1 (failed URL backs off)", session.downloads)
 			}
 		})
+	}
+}
+
+// Hungryserv answers PUT /profile/<ghost>/avatar_url with 404 "Profile not
+// found"; only the whole-profile replace works. The avatar must then be sent
+// inside the full profile, keeping the name and the Beeper contact fields.
+func TestGhostAvatarUsesFullProfileWhenHomeserverReplacesProfiles(t *testing.T) {
+	intent := &avatarUploadRecorder{}
+	ghost := testGhost(intent)
+	ghost.Name = "Bea"
+	ghost.Identifiers = []string{"2002"}
+	ghost.ExtraProfile = database.ExtraProfile{}
+	if err := ghost.ExtraProfile.Set("com.example.keep", true); err != nil {
+		t.Fatal(err)
+	}
+	setGhostAvatar(context.Background(), ghost, &bridgev2.Avatar{ID: "https://ava.zdn.vn/bea.jpg", MXC: "mxc://example/bea"},
+		true, bridgev2.BridgeName{BeeperBridgeType: "zalo", NetworkID: "zalo"})
+	if intent.avatar != "" {
+		t.Fatalf("used the avatar_url endpoint: %q", intent.avatar)
+	}
+	raw, err := json.Marshal(intent.profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var profile map[string]any
+	if err := json.Unmarshal(raw, &profile); err != nil {
+		t.Fatal(err)
+	}
+	if profile["avatar_url"] != "mxc://example/bea" || profile["displayname"] != "Bea" || profile["com.example.keep"] != true {
+		t.Fatalf("profile = %s", raw)
+	}
+	if profile["com.beeper.bridge.remote_id"] != "2002" || profile["com.beeper.bridge.service"] != "zalo" {
+		t.Fatalf("profile lost Beeper contact fields: %s", raw)
+	}
+	if ghost.AvatarMXC != "mxc://example/bea" || ghost.AvatarID != "https://ava.zdn.vn/bea.jpg" || !ghost.AvatarSet {
+		t.Fatalf("ghost avatar mxc=%q id=%q set=%v", ghost.AvatarMXC, ghost.AvatarID, ghost.AvatarSet)
+	}
+}
+
+// The previous build uploaded avatars but the profile write failed, leaving
+// AvatarID/AvatarMXC set with AvatarSet false. Re-apply without re-uploading.
+func TestGhostAvatarReappliesUnsetUploadedAvatar(t *testing.T) {
+	session := &countingAvatarSession{fakeSession: &fakeSession{}, body: []byte("\x89PNG bea")}
+	bot := &avatarUploadRecorder{uri: "mxc://example/new"}
+	info, err := avatarTestClient(session, bot).userInfo(RemoteUser{ID: "2002", AvatarURL: "https://ava.zdn.vn/bea.jpg"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := &avatarUploadRecorder{}
+	ghost := testGhost(intent)
+	ghost.AvatarID, ghost.AvatarMXC = "https://ava.zdn.vn/bea.jpg", "mxc://example/earlier"
+	if !info.ExtraUpdates(context.Background(), ghost) {
+		t.Fatal("unset avatar was not re-applied")
+	}
+	if session.downloads != 0 || bot.calls != 0 || intent.avatar != "mxc://example/earlier" || !ghost.AvatarSet {
+		t.Fatalf("downloads=%d uploads=%d profile=%q set=%v", session.downloads, bot.calls, intent.avatar, ghost.AvatarSet)
 	}
 }
 

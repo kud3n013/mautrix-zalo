@@ -5,6 +5,7 @@ package connector
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/bridgev2/status"
+	"maunium.net/go/mautrix/event"
 )
 
 const (
@@ -85,8 +87,15 @@ func (c *ZaloClient) ghostAvatarUpdate(user RemoteUser) bridgev2.ExtraUpdater[*b
 	avatarURL := user.AvatarURL
 	avatarID := networkid.AvatarID(avatarURL)
 	return func(ctx context.Context, ghost *bridgev2.Ghost) bool {
-		if ghost == nil || ghost.Ghost == nil || (ghost.AvatarID == avatarID && ghost.AvatarMXC != "") {
+		if ghost == nil || ghost.Ghost == nil {
 			return false
+		}
+		if ghost.AvatarID == avatarID && ghost.AvatarMXC != "" {
+			if ghost.AvatarSet {
+				return false
+			}
+			// Uploaded earlier but never applied to the profile: re-apply.
+			return applyGhostAvatar(ctx, ghost, &bridgev2.Avatar{ID: avatarID, MXC: ghost.AvatarMXC, Hash: ghost.AvatarHash})
 		}
 		if c.avatarBackingOff(avatarURL) {
 			return false
@@ -120,8 +129,64 @@ func (c *ZaloClient) ghostAvatarUpdate(user RemoteUser) bridgev2.ExtraUpdater[*b
 			zerolog.Ctx(ctx).Warn().AnErr("error", err).Msg("Failed to upload Zalo contact avatar")
 			return false
 		}
-		return ghost.UpdateAvatar(ctx, &bridgev2.Avatar{ID: avatarID, MXC: mxc, Hash: hash})
+		return applyGhostAvatar(ctx, ghost, &bridgev2.Avatar{ID: avatarID, MXC: mxc, Hash: hash})
 	}
+}
+
+func applyGhostAvatar(ctx context.Context, ghost *bridgev2.Ghost, avatar *bridgev2.Avatar) bool {
+	replaceEntire, bridgeName := false, bridgev2.BridgeName{}
+	if ghost.Bridge != nil && ghost.Bridge.Matrix != nil && ghost.Bridge.Network != nil {
+		replaceEntire = ghost.Bridge.Matrix.GetCapabilities().ReplaceEntireProfile
+		bridgeName = ghost.Bridge.Network.GetName()
+	}
+	return setGhostAvatar(ctx, ghost, avatar, replaceEntire, bridgeName)
+}
+
+// setGhostAvatar applies an already uploaded avatar. When the homeserver only
+// accepts whole-profile replacement (hungryserv answers the avatar_url
+// endpoint with 404 for ghosts), the full profile is sent the way bridgev2's
+// own pushProfileChanges builds it: Beeper contact fields merged over the
+// ghost's extra profile, plus the display name and the new avatar_url.
+func setGhostAvatar(ctx context.Context, ghost *bridgev2.Ghost, avatar *bridgev2.Avatar, replaceEntire bool, bridgeName bridgev2.BridgeName) bool {
+	if !replaceEntire {
+		return ghost.UpdateAvatar(ctx, avatar)
+	}
+	profile := make(map[string]any, len(ghost.ExtraProfile)+8)
+	for key, value := range ghost.ExtraProfile {
+		profile[key] = json.RawMessage(value)
+	}
+	base, err := json.Marshal(&event.BeeperProfileExtra{
+		RemoteID:     string(ghost.ID),
+		Identifiers:  ghost.Identifiers,
+		Service:      bridgeName.BeeperBridgeType,
+		Network:      bridgeName.NetworkID,
+		IsNetworkBot: ghost.IsBot,
+	})
+	if err == nil {
+		var fields map[string]json.RawMessage
+		if err = json.Unmarshal(base, &fields); err == nil {
+			for key, value := range fields {
+				profile[key] = value
+			}
+		}
+	}
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to build Zalo ghost profile")
+		return false
+	}
+	if ghost.Name != "" {
+		profile["displayname"] = ghost.Name
+	}
+	profile["avatar_url"] = avatar.MXC
+	if err := ghost.Intent.SetProfile(ctx, profile); err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to set Zalo contact avatar")
+		return false
+	}
+	ghost.AvatarID = avatar.ID
+	ghost.AvatarMXC = avatar.MXC
+	ghost.AvatarHash = avatar.Hash
+	ghost.AvatarSet = true
+	return true
 }
 
 func (c *ZaloClient) bridgeBot() bridgev2.MatrixAPI {

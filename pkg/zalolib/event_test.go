@@ -149,7 +149,7 @@ func TestLiveMediaWithoutURLKeepsKind(t *testing.T) {
 		t.Fatalf("http URL accepted: %+v", insecure.Media)
 	}
 	sticker := liveItem(t, WireTypeSticker, map[string]any{"catId": 1, "id": 2})
-	if sticker.Kind != LiveKindUnsupported || sticker.Unsupported != "message type chat.sticker" {
+	if sticker.Kind != LiveKindSticker || sticker.Media != nil || sticker.Sticker == nil {
 		t.Fatalf("sticker = %+v", sticker)
 	}
 }

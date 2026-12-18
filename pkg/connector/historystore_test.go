@@ -160,7 +160,7 @@ func TestConvertHistoryRow(t *testing.T) {
 		{historyRow{Kind: "text", Text: "hello"}, event.MsgText, "hello"},
 		{historyRow{Kind: "photo", Text: "cat", MediaURL: "https://f.zdn.vn/a.jpg"}, event.MsgText, "📷 Photo: cat\nhttps://f.zdn.vn/a.jpg"},
 		{historyRow{Kind: "file", FileName: "a.pdf", MediaURL: "https://f.zdn.vn/a.pdf"}, event.MsgText, "📎 File: a.pdf\nhttps://f.zdn.vn/a.pdf"},
-		{historyRow{Kind: "sticker"}, event.MsgNotice, "Sticker"},
+		{historyRow{Kind: "sticker"}, event.MsgNotice, "Sticker was not bridged: Zalo sent no sticker id"},
 		{historyRow{Kind: "call", Text: "📞 Voice call (0:18)"}, event.MsgNotice, "📞 Voice call (0:18)"},
 		{historyRow{Kind: "unsupported", Text: "message type 99"}, event.MsgNotice, "Unsupported Zalo message: message type 99"},
 	}
@@ -169,6 +169,67 @@ func TestConvertHistoryRow(t *testing.T) {
 		if part.Content.MsgType != tc.typ || part.Content.Body != tc.body {
 			t.Errorf("%s: got %s %q", tc.row.Kind, part.Content.MsgType, part.Content.Body)
 		}
+	}
+}
+
+// Phone-sync media rows without an href keep their recovery fields so the
+// backfill can fall back to a thumbnail or the static sticker image.
+func TestHistoryStoreKeepsMediaRecoveryFields(t *testing.T) {
+	ctx := context.Background()
+	_, store, _ := newTestHistoryClient(t)
+	msgs := []phonesync.SyncedMessage{
+		{ThreadID: "1111", MsgID: "s1", SenderID: "1111", Timestamp: 1_700_000_000_000, Kind: "sticker", MediaMissing: true, StickerCatID: 10293, StickerID: 46512},
+		{ThreadID: "1111", MsgID: "p1", SenderID: "1111", Timestamp: 1_700_000_001_000, Kind: "photo", MediaMissing: true, ThumbURL: "https://f.zdn.vn/t.jpg"},
+	}
+	if _, err := store.Insert(ctx, "9999", msgs); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.Newer(ctx, "9999", "1111", 0, 10)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("Newer = %d rows, %v", len(rows), err)
+	}
+	if r := rows[0]; !r.MediaMissing || r.StickerCatID != 10293 || r.StickerID != 46512 {
+		t.Fatalf("sticker row = %+v", r)
+	}
+	if r := rows[1]; !r.MediaMissing || r.ThumbURL != "https://f.zdn.vn/t.jpg" {
+		t.Fatalf("photo row = %+v", r)
+	}
+	older, _, err := store.Older(ctx, "9999", "1111", 1_700_000_001_000, "p1", 10)
+	if err != nil || len(older) != 1 || older[0].StickerID != 46512 {
+		t.Fatalf("Older = %+v, %v", older, err)
+	}
+}
+
+// A table created by an earlier build gains the new columns on startup and
+// its old rows read back with empty recovery fields.
+func TestHistoryStoreMigratesOldTable(t *testing.T) {
+	ctx := context.Background()
+	db, err := dbutil.NewWithDialect(":memory:", "sqlite3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.RawDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec(ctx, `CREATE TABLE zalo_phone_history (
+		login_id TEXT NOT NULL, chat_id TEXT NOT NULL, msg_id TEXT NOT NULL,
+		sender_id TEXT NOT NULL, from_self BOOLEAN NOT NULL, ts BIGINT NOT NULL,
+		kind TEXT NOT NULL, text TEXT NOT NULL, media_url TEXT NOT NULL, file_name TEXT NOT NULL,
+		PRIMARY KEY (login_id, chat_id, msg_id))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO zalo_phone_history VALUES ('9999','1111','old1','1111',false,1700000000000,'sticker','','','')`); err != nil {
+		t.Fatal(err)
+	}
+	store, err := newHistoryStore(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := newHistoryStore(ctx, db); err != nil {
+		t.Fatalf("second migration: %v", err)
+	}
+	rows, err := store.Newer(ctx, "9999", "1111", 0, 10)
+	if err != nil || len(rows) != 1 || rows[0].MsgID != "old1" || rows[0].MediaMissing || rows[0].StickerID != 0 || rows[0].ThumbURL != "" {
+		t.Fatalf("old rows = %+v, %v", rows, err)
 	}
 }
 

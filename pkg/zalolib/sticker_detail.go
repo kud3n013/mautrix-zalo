@@ -2,29 +2,31 @@ package zalolib
 
 import (
 	"context"
-	"encoding/json"
 )
 
-// StickerDetailRequest is the exact identity pair used by sticker_detail.
+// StickerDetailRequest is the sticker_detail GET param object. zca-js
+// getStickersDetail and the desktop bundle send only {sid}.
 type StickerDetailRequest struct {
-	CatID string `json:"catId"`
-	ID    string `json:"id"`
+	SID int64 `json:"sid"`
 }
 
-// StickerDetail contains the fields needed by a caller to locate the sticker
-// image. Unknown fields are intentionally not discarded by the raw response
-// returned from GetStickerDetail.
+// StickerDetail holds the image fields of a sticker_detail response (zca-js
+// StickerDetail model). stickerWebpUrl may be null on the wire. The bridge
+// does not call this RPC for inbound stickers; it draws the static URL from
+// StickerImageURL instead.
 type StickerDetail struct {
-	CatID      string          `json:"catId,omitempty"`
-	ID         string          `json:"id,omitempty"`
-	StickerURL string          `json:"stickerUrl,omitempty"`
-	WebP       json.RawMessage `json:"webp,omitempty"`
+	ID             int64  `json:"id"`
+	CateID         int64  `json:"cateId"`
+	Type           int64  `json:"type"`
+	StickerURL     string `json:"stickerUrl"`
+	StickerWebpURL string `json:"stickerWebpUrl"`
+	StickerGifURL  string `json:"stickerGifUrl"`
 }
 
-// GetStickerDetail calls /api/message/sticker/sticker_detail with catId and id.
+// GetStickerDetail calls /api/message/sticker/sticker_detail with {sid}.
 func (c *APIClient) GetStickerDetail(ctx context.Context, req StickerDetailRequest) (StickerDetail, error) {
-	if req.CatID == "" || req.ID == "" {
-		return StickerDetail{}, invalidf("sticker detail requires catId and id")
+	if req.SID <= 0 {
+		return StickerDetail{}, invalidf("sticker detail requires a sticker id")
 	}
 	response, err := c.call(ctx, "sticker_detail", "GET", req)
 	if err != nil {
@@ -38,6 +40,6 @@ func (c *APIClient) GetStickerDetail(ctx context.Context, req StickerDetailReque
 }
 
 // StickerDetail is a short alias for callers that use operation names.
-func (c *APIClient) StickerDetail(ctx context.Context, catID, id string) (StickerDetail, error) {
-	return c.GetStickerDetail(ctx, StickerDetailRequest{CatID: catID, ID: id})
+func (c *APIClient) StickerDetail(ctx context.Context, sid int64) (StickerDetail, error) {
+	return c.GetStickerDetail(ctx, StickerDetailRequest{SID: sid})
 }

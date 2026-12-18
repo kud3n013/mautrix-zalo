@@ -638,18 +638,16 @@ func (s *liveSession) avatarForUpload(ctx context.Context) ([]byte, string, stri
 		return nil, "", "", nil
 	}
 	if len(data) == 0 {
-		if !transport.TrustedZaloDownloadURL(rawURL) {
-			return nil, "", "", errors.New("zalo: profile avatar URL is not trusted")
-		}
-		resp, err := s.requestRaw(ctx, "GET", rawURL, nil)
+		// CDN fetch: DownloadAvatar enforces the trusted host, status, size
+		// and image MIME, and never attaches the session cookie.
+		var err error
+		data, mimeType, err = s.DownloadAvatar(ctx, rawURL)
 		if err != nil {
 			return nil, "", "", err
 		}
-		data = resp.Body
 		if len(data) == 0 {
 			return nil, "", "", nil
 		}
-		mimeType = headerValue(resp.Headers, "Content-Type")
 	}
 	if len(data) > 10<<20 {
 		return nil, "", "", errors.New("zalo: profile avatar is too large")
@@ -896,13 +894,13 @@ func (s *liveSession) ListChats(ctx context.Context) ([]RemoteChat, error) {
 		if isGroup {
 			kind = ChatKindGroup
 		}
-		member := RemoteUser{ID: id, DisplayName: name}
+		member := RemoteUser{ID: id, DisplayName: name, AvatarURL: s.userAvatarURL(id)}
 		s.mu.Lock()
 		s.users[id] = member
 		s.mu.Unlock()
 		members := []RemoteUser{member}
 		if self.UserID != "" {
-			members = append(members, RemoteUser{ID: self.UserID, DisplayName: self.DisplayName})
+			members = append(members, RemoteUser{ID: self.UserID, DisplayName: self.DisplayName, AvatarURL: s.userAvatarURL(self.UserID)})
 		}
 		chats = append(chats, RemoteChat{ID: id, Title: name, Kind: kind, Members: members})
 	}
@@ -978,6 +976,9 @@ func (s *liveSession) loadFriendProfiles(ctx context.Context, userIDs []string) 
 			user.DisplayName = profile.DisplayName
 		} else if profile.ZaloName != "" {
 			user.DisplayName = profile.ZaloName
+		}
+		if profile.AvatarURL != "" {
+			user.AvatarURL = profile.AvatarURL
 		}
 		s.users[userID] = user
 	}

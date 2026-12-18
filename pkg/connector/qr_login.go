@@ -15,7 +15,6 @@ import (
 	"go.mau.fi/mautrix-zalo/pkg/netpolicy"
 	"go.mau.fi/mautrix-zalo/pkg/zalolib"
 	"go.mau.fi/mautrix-zalo/pkg/zalolib/transport"
-	"go.mau.fi/util/l10n"
 	"maunium.net/go/mautrix/bridgev2"
 )
 
@@ -42,6 +41,9 @@ type qrLogin struct {
 	computerName string
 	ticket       qrTicket
 	cancelled    bool
+
+	// newLogin overrides User.NewLogin in tests.
+	newLogin loginCreator
 }
 
 var _ bridgev2.LoginProcess = (*qrLogin)(nil)
@@ -98,40 +100,16 @@ func (l *qrLogin) Wait(ctx context.Context) (*bridgev2.LoginStep, error) {
 	if err != nil {
 		return nil, err
 	}
+	return l.complete(ctx, session, cookie)
+}
+
+// complete stores the login for a session opened from a confirmed QR code.
+func (l *qrLogin) complete(ctx context.Context, session Session, cookie string) (*bridgev2.LoginStep, error) {
 	account, err := session.Account(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if l.User == nil {
-		return nil, errors.New("zalo: login is missing the Matrix user")
-	}
-	row, err := newLoginRow(account, map[string]string{SessionCookieName: cookie})
-	if err != nil {
-		return nil, err
-	}
-	if provider, ok := session.(interface{ SessionMetadata() SessionMetadata }); ok {
-		meta := provider.SessionMetadata()
-		row.Metadata.(*UserLoginMetadata).SessionMetadata = &meta
-	}
-	ul, err := l.User.NewLogin(ctx, row, &bridgev2.NewLoginParams{DeleteOnConflict: true})
-	if err != nil {
-		return nil, err
-	}
-	connectNewLogin(ul.Bridge.BackgroundCtx, ul.Client)
-	startLoginPhoneSync(l.Main, ul.Client)
-	name := account.DisplayName
-	if name == "" {
-		name = account.UserID
-	}
-	return &bridgev2.LoginStep{
-		Type:         bridgev2.LoginStepTypeComplete,
-		StepID:       LoginStepIDComplete,
-		Instructions: msgStepCompleteInstructions.Render(l10n.Params{"name": name}),
-		CompleteParams: &bridgev2.LoginCompleteParams{
-			UserLoginID: ul.ID,
-			UserLogin:   ul,
-		},
-	}, nil
+	return completeLogin(ctx, l.Main, newLoginFunc(l.User, l.newLogin), session, account, map[string]string{SessionCookieName: cookie})
 }
 
 func (l *qrLogin) Cancel() {

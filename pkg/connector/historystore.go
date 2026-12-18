@@ -31,6 +31,12 @@ type historyRow struct {
 	Text      string
 	MediaURL  string
 	FileName  string
+	// ThumbURL, MediaMissing and the sticker ids come from phone sync for
+	// media rows without an href; the backfill falls back on them.
+	ThumbURL     string
+	MediaMissing bool
+	StickerCatID int64
+	StickerID    int64
 }
 
 const historySchema = `
@@ -45,8 +51,22 @@ CREATE TABLE IF NOT EXISTS zalo_phone_history (
 	text      TEXT    NOT NULL,
 	media_url TEXT    NOT NULL,
 	file_name TEXT    NOT NULL,
+	thumb_url      TEXT    NOT NULL DEFAULT '',
+	media_missing  BOOLEAN NOT NULL DEFAULT false,
+	sticker_cat_id BIGINT  NOT NULL DEFAULT 0,
+	sticker_id     BIGINT  NOT NULL DEFAULT 0,
 	PRIMARY KEY (login_id, chat_id, msg_id)
 )`
+
+// historyAddedColumns are added to tables created by earlier builds.
+var historyAddedColumns = []struct{ name, def string }{
+	{"thumb_url", "TEXT NOT NULL DEFAULT ''"},
+	{"media_missing", "BOOLEAN NOT NULL DEFAULT false"},
+	{"sticker_cat_id", "BIGINT NOT NULL DEFAULT 0"},
+	{"sticker_id", "BIGINT NOT NULL DEFAULT 0"},
+}
+
+const historyColumns = `chat_id, msg_id, sender_id, from_self, ts, kind, text, media_url, file_name, thumb_url, media_missing, sticker_cat_id, sticker_id`
 
 const historyIndex = `CREATE INDEX IF NOT EXISTS zalo_phone_history_ts_idx ON zalo_phone_history (login_id, chat_id, ts)`
 
@@ -56,6 +76,18 @@ func newHistoryStore(ctx context.Context, db *dbutil.Database) (*historyStore, e
 	}
 	if _, err := db.Exec(ctx, historySchema); err != nil {
 		return nil, fmt.Errorf("zalo: create phone history table: %w", err)
+	}
+	for _, col := range historyAddedColumns {
+		exists, err := db.ColumnExists(ctx, "zalo_phone_history", col.name)
+		if err != nil {
+			return nil, fmt.Errorf("zalo: inspect phone history table: %w", err)
+		}
+		if exists {
+			continue
+		}
+		if _, err := db.Exec(ctx, "ALTER TABLE zalo_phone_history ADD COLUMN "+col.name+" "+col.def); err != nil {
+			return nil, fmt.Errorf("zalo: add phone history column %s: %w", col.name, err)
+		}
 	}
 	if _, err := db.Exec(ctx, historyIndex); err != nil {
 		return nil, fmt.Errorf("zalo: create phone history index: %w", err)
@@ -73,10 +105,11 @@ func (h *historyStore) Insert(ctx context.Context, loginID string, msgs []phones
 	err := h.db.DoTxn(ctx, nil, func(ctx context.Context) error {
 		for _, m := range msgs {
 			res, err := h.db.Exec(ctx, `
-				INSERT INTO zalo_phone_history (login_id, chat_id, msg_id, sender_id, from_self, ts, kind, text, media_url, file_name)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+				INSERT INTO zalo_phone_history (login_id, `+historyColumns+`)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 				ON CONFLICT (login_id, chat_id, msg_id) DO NOTHING`,
-				loginID, m.ThreadID, m.MsgID, m.SenderID, m.FromSelf, m.Timestamp, m.Kind, m.Text, m.MediaURL, m.FileName)
+				loginID, m.ThreadID, m.MsgID, m.SenderID, m.FromSelf, m.Timestamp, m.Kind, m.Text, m.MediaURL, m.FileName,
+				m.ThumbURL, m.MediaMissing, int64(m.StickerCatID), int64(m.StickerID))
 			if err != nil {
 				return err
 			}
@@ -109,7 +142,7 @@ func (h *historyStore) Newer(ctx context.Context, loginID, chatID string, afterT
 		return nil, nil
 	}
 	rows, err := h.db.Query(ctx, `
-		SELECT chat_id, msg_id, sender_id, from_self, ts, kind, text, media_url, file_name
+		SELECT `+historyColumns+`
 		FROM zalo_phone_history WHERE login_id=$1 AND chat_id=$2 AND ts > $3
 		ORDER BY ts DESC, msg_id DESC LIMIT $4`, loginID, chatID, afterTS, limit)
 	if err != nil {
@@ -130,7 +163,7 @@ func (h *historyStore) Older(ctx context.Context, loginID, chatID string, before
 		return nil, false, nil
 	}
 	rows, err := h.db.Query(ctx, `
-		SELECT chat_id, msg_id, sender_id, from_self, ts, kind, text, media_url, file_name
+		SELECT `+historyColumns+`
 		FROM zalo_phone_history WHERE login_id=$1 AND chat_id=$2 AND (ts < $3 OR (ts = $3 AND msg_id < $4))
 		ORDER BY ts DESC, msg_id DESC LIMIT $5`, loginID, chatID, beforeTS, beforeID, limit+1)
 	if err != nil {
@@ -159,7 +192,8 @@ func scanHistory(rows dbutil.Rows) ([]historyRow, error) {
 	var out []historyRow
 	for rows.Next() {
 		var r historyRow
-		if err := rows.Scan(&r.ChatID, &r.MsgID, &r.SenderID, &r.FromSelf, &r.Timestamp, &r.Kind, &r.Text, &r.MediaURL, &r.FileName); err != nil {
+		if err := rows.Scan(&r.ChatID, &r.MsgID, &r.SenderID, &r.FromSelf, &r.Timestamp, &r.Kind, &r.Text, &r.MediaURL, &r.FileName,
+			&r.ThumbURL, &r.MediaMissing, &r.StickerCatID, &r.StickerID); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

@@ -120,7 +120,7 @@ func TestOutboundEndpointTable(t *testing.T) {
 		"group_voice_upload":     {"/api/group/voice/upload", CmdGroupVoiceUpload},
 		"message_voicemp3":       {"/api/message/voicemp3", CmdMessageVoiceMP3},
 		"group_sendmp3":          {"/api/group/sendmp3", CmdGroupSendMP3},
-		"sticker_detail":         {"/api/message/sticker/sticker_detail", 0},
+		"sticker_detail":         {"/api/message/sticker/sticker_detail", CmdStickerDetail},
 		"message_renewlink":      {"/api/message/renewlink", CmdMessageRenewLink},
 		"cloud_download":         {"/api/cm/pc/dl", CmdCloudDownload},
 		"get_last_seen":          {"/api/preloadconvers/get-last-seen", CmdGetLastSeen},

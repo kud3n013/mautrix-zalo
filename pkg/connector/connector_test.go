@@ -240,7 +240,8 @@ func TestConnectDoesNotPretend(t *testing.T) {
 		chats: []RemoteChat{
 			{ID: "chat-a", Kind: ChatKindDM, Title: "A", Members: []RemoteUser{{ID: "user-1", DisplayName: "Ada"}, {ID: "user-2", DisplayName: "Bea"}}},
 			{ID: "chat-b", Kind: ChatKindDM, Title: "B"},
-			{ID: "group-1", Kind: ChatKindGroup, Title: "Group"},
+			{ID: "g9009", Kind: ChatKindGroup, Title: "Group"},
+			{ID: "other-1", Kind: ChatKindUnsupported, Title: "Other"},
 		},
 	}
 	client.connector.OpenSession = func(ctx context.Context, metadata *SessionMetadata) (Session, error) {
@@ -254,8 +255,11 @@ func TestConnectDoesNotPretend(t *testing.T) {
 		t.Fatalf("state = %+v", state)
 	}
 	skipped, _ := state.Info["unsupported_chats"].([]string)
-	if len(events) != 2 || len(skipped) != 1 || skipped[0] != "group-1" {
+	if len(events) != 3 || len(skipped) != 1 || skipped[0] != "other-1" {
 		t.Fatalf("events=%d skipped=%v", len(events), skipped)
+	}
+	if events[2].PortalKey.ID != "g9009" || events[2].ChatInfo.Type == nil || *events[2].ChatInfo.Type != database.RoomTypeDefault {
+		t.Fatalf("group portal = %+v", events[2].PortalKey)
 	}
 	if !events[0].CreatePortal || events[0].PortalKey.ID != "chat-a" || events[0].PortalKey.Receiver != "user-1" {
 		t.Fatalf("portal = %+v", events[0].PortalKey)

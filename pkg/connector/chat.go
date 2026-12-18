@@ -63,8 +63,8 @@ func (c *ZaloClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*b
 }
 
 // planChatResyncs turns a session chat list into portal events.
-// Only direct chats are included. Other kinds are returned in skipped so the
-// caller can report them instead of creating a portal.
+// Direct chats and groups are included. Other kinds are returned in skipped so
+// the caller can report them instead of creating a portal.
 func (c *ZaloClient) planChatResyncs(ctx context.Context, chats []RemoteChat) ([]*simplevent.ChatResync, []string, error) {
 	events := make([]*simplevent.ChatResync, 0, len(chats))
 	var skipped []string
@@ -87,7 +87,8 @@ func (c *ZaloClient) planChatResyncs(ctx context.Context, chats []RemoteChat) ([
 }
 
 func (c *ZaloClient) chatResync(ctx context.Context, chat RemoteChat) (*simplevent.ChatResync, error) {
-	if chat.Kind != ChatKindDM {
+	chat = groupSafeChat(chat)
+	if chat.Kind != ChatKindDM && chat.Kind != ChatKindGroup {
 		return nil, ErrUnsupportedChat
 	}
 	info, err := c.chatInfo(chat)
@@ -135,6 +136,29 @@ func (c *ZaloClient) minimalChat(chatID string) RemoteChat {
 		members = append(members, RemoteUser{ID: string(c.remoteUserID)})
 	}
 	return RemoteChat{ID: chatID, Kind: ChatKindDM, Members: members}
+}
+
+// groupSafeChat makes every identifiable group a ChatKindGroup under its "g"
+// conversation id, so a group is never opened as a DM or keyed by its bare id.
+// The group id itself is dropped from the members: the chat list names the
+// peer by the chat id, which for a group is not a user.
+func groupSafeChat(chat RemoteChat) RemoteChat {
+	if chat.Kind == ChatKindDM && zalolib.IsGroupConversationID(chat.ID) {
+		chat.Kind = ChatKindGroup
+	}
+	if chat.Kind != ChatKindGroup {
+		return chat
+	}
+	rawID := chat.ID
+	chat.ID = zalolib.GroupConversationID(rawID)
+	members := make([]RemoteUser, 0, len(chat.Members))
+	for _, member := range chat.Members {
+		if member.ID != rawID && member.ID != chat.ID {
+			members = append(members, member)
+		}
+	}
+	chat.Members = members
+	return chat
 }
 
 // groupChatInfo builds a group room. The member list is partial (group
@@ -185,6 +209,7 @@ func (c *ZaloClient) groupChatInfo(chat RemoteChat) (*bridgev2.ChatInfo, error) 
 }
 
 func (c *ZaloClient) chatInfo(chat RemoteChat) (*bridgev2.ChatInfo, error) {
+	chat = groupSafeChat(chat)
 	if chat.Kind == ChatKindGroup {
 		return c.groupChatInfo(chat)
 	}
@@ -244,5 +269,6 @@ func (c *ZaloClient) userInfo(user RemoteUser) (*bridgev2.UserInfo, error) {
 	return &bridgev2.UserInfo{
 		Identifiers: []string{string(userID)},
 		Name:        ptr.Ptr(name),
+		Avatar:      c.avatarForUser(user),
 	}, nil
 }

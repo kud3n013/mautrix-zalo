@@ -20,6 +20,7 @@ import (
 
 	"go.mau.fi/mautrix-zalo/pkg/netpolicy"
 	"go.mau.fi/mautrix-zalo/pkg/phonesync"
+	"go.mau.fi/mautrix-zalo/pkg/zalolib"
 	"go.mau.fi/mautrix-zalo/pkg/zalolib/transport"
 )
 
@@ -28,6 +29,11 @@ type phoneSyncState struct {
 	mu      sync.Mutex
 	running bool
 	cancel  context.CancelFunc
+}
+
+type phoneSyncThread struct {
+	newest  int64
+	isGroup bool
 }
 
 func (c *ZaloClient) history() *historyStore {
@@ -195,7 +201,7 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 
 	store := c.history()
 	loginID := c.loginID()
-	touched := map[string]int64{}
+	touched := map[string]phoneSyncThread{}
 	var touchedMu sync.Mutex
 	lastStage := phonesync.Stage(-1)
 	lastReceivingNotice := time.Time{}
@@ -239,9 +245,12 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 			}
 			touchedMu.Lock()
 			for _, m := range msgs {
-				if m.Timestamp > touched[m.ThreadID] {
-					touched[m.ThreadID] = m.Timestamp
+				thread := touched[m.ThreadID]
+				if m.Timestamp > thread.newest {
+					thread.newest = m.Timestamp
 				}
+				thread.isGroup = thread.isGroup || m.IsGroup
+				touched[m.ThreadID] = thread
 			}
 			touchedMu.Unlock()
 			return nil
@@ -299,7 +308,7 @@ func userFacingSyncError(err error) string {
 // scheduleHistoryBackfill makes the bridge show newly stored phone history:
 // new chats get a room (forward backfill on creation), existing rooms get a
 // forward catch-up check and a re-opened backward backfill task.
-func (c *ZaloClient) scheduleHistoryBackfill(ctx context.Context, touched map[string]int64) int {
+func (c *ZaloClient) scheduleHistoryBackfill(ctx context.Context, touched map[string]phoneSyncThread) int {
 	if len(touched) == 0 || !c.canQueue() {
 		return 0
 	}
@@ -312,44 +321,13 @@ func (c *ZaloClient) scheduleHistoryBackfill(ctx context.Context, touched map[st
 		}
 	}
 	scheduled := 0
-	for chatID, newest := range touched {
-		key, err := c.portalKey(chatID)
-		if err != nil {
+	for chatID, thread := range touched {
+		evt, ok := c.phoneSyncResync(friends, chatID, thread)
+		if !ok {
 			continue
 		}
-		chat, ok := friends[chatID]
-		if !ok {
-			chat = RemoteChat{ID: chatID, Kind: ChatKindDM, Members: []RemoteUser{{ID: chatID}}}
-			if c.remoteUserID != "" {
-				chat.Members = append(chat.Members, RemoteUser{ID: string(c.remoteUserID)})
-			}
-		}
-		info, err := c.chatInfo(chat)
-		if err != nil {
-			continue
-		}
-		if !ok {
-			// Unknown contact: don't overwrite an existing ghost name with the bare id.
-			for sender, member := range info.Members.MemberMap {
-				if member.UserInfo != nil && !member.IsFromMe {
-					member.UserInfo = nil
-					info.Members.MemberMap[sender] = member
-				}
-			}
-		}
-		latest := unixMillis(newest)
-		c.login.QueueRemoteEvent(&simplevent.ChatResync{
-			EventMeta: simplevent.EventMeta{
-				Type:         bridgev2.RemoteEventChatResync,
-				PortalKey:    key,
-				CreatePortal: true,
-				LogContext: func(l zerolog.Context) zerolog.Context {
-					return l.Str("chat_id", chatID).Str("source", "phone_sync")
-				},
-			},
-			ChatInfo:        info,
-			LatestMessageTS: latest,
-		})
+		key := evt.PortalKey
+		c.login.QueueRemoteEvent(evt)
 		if portal, err := br.GetExistingPortalByKey(ctx, key); err == nil && portal != nil && portal.MXID != "" {
 			if err := br.DB.BackfillTask.EnsureExists(ctx, key, c.login.ID); err != nil {
 				log.Warn().Err(err).Str("chat_id", chatID).Msg("Failed to ensure backfill task")
@@ -361,6 +339,56 @@ func (c *ZaloClient) scheduleHistoryBackfill(ctx context.Context, touched map[st
 	}
 	br.WakeupBackfillQueue()
 	return scheduled
+}
+
+// phoneSyncResync builds the portal event for one synced thread. friends is
+// the session chat list keyed by chat id. It reports false for a thread that
+// cannot become a portal.
+func (c *ZaloClient) phoneSyncResync(friends map[string]RemoteChat, chatID string, thread phoneSyncThread) (*simplevent.ChatResync, bool) {
+	chat, ok := friends[chatID]
+	if !ok || (thread.isGroup && chat.Kind != ChatKindGroup) {
+		// The sync's group flag outranks a chat list entry that says DM.
+		chat, ok = c.phoneSyncChat(chatID, thread.isGroup), false
+	}
+	chat = groupSafeChat(chat)
+	key, err := c.portalKey(chat.ID)
+	if err != nil {
+		return nil, false
+	}
+	info, err := c.chatInfo(chat)
+	if err != nil {
+		return nil, false
+	}
+	if !ok {
+		// Unknown contact: don't overwrite an existing ghost name with the bare id.
+		for sender, member := range info.Members.MemberMap {
+			if member.UserInfo != nil && !member.IsFromMe {
+				member.UserInfo = nil
+				info.Members.MemberMap[sender] = member
+			}
+		}
+	}
+	return &simplevent.ChatResync{
+		EventMeta: simplevent.EventMeta{
+			Type:         bridgev2.RemoteEventChatResync,
+			PortalKey:    key,
+			CreatePortal: true,
+			LogContext: func(l zerolog.Context) zerolog.Context {
+				return l.Str("chat_id", chatID).Str("source", "phone_sync")
+			},
+		},
+		ChatInfo:        info,
+		LatestMessageTS: unixMillis(thread.newest),
+	}, true
+}
+
+// phoneSyncChat describes a synced thread the chat list does not know. The
+// sync's group flag or a "g" id makes it a group; it is never a DM.
+func (c *ZaloClient) phoneSyncChat(threadID string, isGroup bool) RemoteChat {
+	if isGroup || zalolib.IsGroupConversationID(threadID) {
+		return RemoteChat{ID: zalolib.GroupConversationID(threadID), Kind: ChatKindGroup}
+	}
+	return c.minimalChat(threadID)
 }
 
 // phoneSyncCommand is the `sync-phone` management command.

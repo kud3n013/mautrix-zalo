@@ -16,8 +16,8 @@ var ErrNotImplemented = errors.New("zalo network operation is not implemented")
 var ErrUnsupportedChat = errors.New("zalo: chat type is not supported")
 
 // ChatKind is the session client's classification of a remote chat.
-// Only ChatKindDM becomes a portal. Other kinds are unsupported until a
-// protocol spike says how they should be mapped.
+// ChatKindDM and ChatKindGroup become portals. Other kinds are unsupported
+// until a protocol spike says how they should be mapped.
 type ChatKind string
 
 const (
@@ -38,6 +38,7 @@ type RemoteAccount struct {
 type RemoteUser struct {
 	ID          string
 	DisplayName string
+	AvatarURL   string
 }
 
 // RemoteChat is a Zalo chat the session client already resolved.

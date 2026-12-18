@@ -121,6 +121,7 @@ const (
 	CmdGroupSendMP3       = 11169
 	CmdMessageRenewLink   = 12094
 	CmdCloudDownload      = 12509
+	CmdStickerDetail      = 11279
 	CmdGetLastSeen        = 12009
 	CmdMessageDeliveredV2 = 12117
 	CmdMessageSeenV2      = 12118
@@ -147,7 +148,7 @@ var endpointMap = map[string]Endpoint{
 	"group_voice_upload":     {Domain: "file", Path: "/api/group/voice/upload", CommandID: CmdGroupVoiceUpload},
 	"message_voicemp3":       {Domain: "file", Path: "/api/message/voicemp3", CommandID: CmdMessageVoiceMP3},
 	"group_sendmp3":          {Domain: "file", Path: "/api/group/sendmp3", CommandID: CmdGroupSendMP3},
-	"sticker_detail":         {Domain: "sticker", Path: "/api/message/sticker/sticker_detail"},
+	"sticker_detail":         {Domain: "sticker", Path: "/api/message/sticker/sticker_detail", CommandID: CmdStickerDetail},
 	"message_renewlink":      {Domain: "chat", Path: "/api/message/renewlink", CommandID: CmdMessageRenewLink},
 	"cloud_download":         {Domain: "zcloud", Path: "/api/cm/pc/dl", CommandID: CmdCloudDownload},
 	"get_last_seen":          {Domain: "chat", Path: "/api/preloadconvers/get-last-seen", CommandID: CmdGetLastSeen},

@@ -59,6 +59,51 @@ func TestRemoteMessageEventRejectsUnknownSender(t *testing.T) {
 	}
 }
 
+func TestChatResyncCreatesGroupPortal(t *testing.T) {
+	client := testZaloClientForSenderRouting()
+	evt, err := client.chatResync(context.Background(), RemoteChat{
+		ID:    "g7007",
+		Kind:  ChatKindGroup,
+		Title: "Old group",
+		Members: []RemoteUser{
+			{ID: "8008", DisplayName: "Eve"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evt.PortalKey.ID != "g7007" || !evt.CreatePortal {
+		t.Fatalf("portal = %+v", evt.EventMeta)
+	}
+	if evt.ChatInfo.Type == nil || *evt.ChatInfo.Type != database.RoomTypeDefault {
+		t.Fatalf("group room type = %+v", evt.ChatInfo.Type)
+	}
+	if evt.ChatInfo.Members == nil || evt.ChatInfo.Members.OtherUserID != "" {
+		t.Fatalf("group members = %+v", evt.ChatInfo.Members)
+	}
+}
+
+func TestPhoneSyncChatPreservesGroupKind(t *testing.T) {
+	client := testZaloClientForSenderRouting()
+	for _, tc := range []struct {
+		name    string
+		thread  string
+		isGroup bool
+		want    ChatKind
+	}{
+		{name: "sync metadata", thread: "7007", isGroup: true, want: ChatKindGroup},
+		{name: "group thread id", thread: "g7007", want: ChatKindGroup},
+		{name: "direct thread", thread: "2002", want: ChatKindDM},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat := client.phoneSyncChat(tc.thread, tc.isGroup)
+			if chat.Kind != tc.want {
+				t.Fatalf("chat kind = %q, want %q", chat.Kind, tc.want)
+			}
+		})
+	}
+}
+
 func TestChatInfoSetsDMRecipientToChatID(t *testing.T) {
 	client := testZaloClientForSenderRouting()
 	info, err := client.chatInfo(RemoteChat{
@@ -162,6 +207,32 @@ func (r *avatarUploadRecorder) UploadMedia(_ context.Context, _ id.RoomID, data 
 func (r *avatarUploadRecorder) SetAvatarURL(_ context.Context, avatarURL id.ContentURIString) error {
 	r.avatar = avatarURL
 	return nil
+}
+
+func TestUserInfoCarriesTrustedAvatarIntoGhostProfile(t *testing.T) {
+	downloaded := &avatarDownloadSession{fakeSession: &fakeSession{}, body: []byte("avatar")}
+	client := &ZaloClient{session: downloaded}
+	info, err := client.userInfo(RemoteUser{
+		ID:          "2002",
+		DisplayName: "Bea",
+		AvatarURL:   "https://avatar.zaloapp.com/bea.png",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Avatar == nil {
+		t.Fatal("user info did not carry an avatar")
+	}
+	if got, want := string(info.Avatar.ID), "https://avatar.zaloapp.com/bea.png"; got != want {
+		t.Fatalf("avatar ID = %q, want %q", got, want)
+	}
+	avatar, err := info.Avatar.Get(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(avatar) != "avatar" {
+		t.Fatalf("avatar bytes = %q, want avatar", avatar)
+	}
 }
 
 func TestRefreshRemoteProfileUploadsTrustedAvatar(t *testing.T) {

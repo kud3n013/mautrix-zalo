@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/mautrix-zalo/pkg/zalolib/transport"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
@@ -53,6 +54,28 @@ type ZaloClient struct {
 
 type remoteAvatarDownloader interface {
 	DownloadAvatar(context.Context, string) ([]byte, string, error)
+}
+
+func (c *ZaloClient) avatarForUser(user RemoteUser) *bridgev2.Avatar {
+	if c == nil || c.session == nil || user.AvatarURL == "" || !transport.TrustedZaloDownloadURL(user.AvatarURL) {
+		return nil
+	}
+	downloader, ok := c.session.(remoteAvatarDownloader)
+	if !ok {
+		return nil
+	}
+	avatarURL := user.AvatarURL
+	return &bridgev2.Avatar{
+		ID: networkid.AvatarID(avatarURL),
+		Get: func(ctx context.Context) ([]byte, error) {
+			data, _, err := downloader.DownloadAvatar(ctx, avatarURL)
+			if err == nil && len(data) == 0 {
+				// bridgev2 would upload and publish the empty body.
+				err = errors.New("zalo: avatar download returned no data")
+			}
+			return data, err
+		},
+	}
 }
 
 var (
@@ -200,6 +223,9 @@ func (c *ZaloClient) refreshRemoteProfile(ctx context.Context, account RemoteAcc
 	if avatarNeedsUpdate && c.login.Bridge != nil && c.login.Bridge.Bot != nil {
 		if downloader, ok := c.session.(remoteAvatarDownloader); ok {
 			avatar, mimeType, err := downloader.DownloadAvatar(ctx, account.AvatarURL)
+			if err == nil && len(avatar) == 0 {
+				err = errors.New("zalo: avatar download returned no data")
+			}
 			if err != nil {
 				zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to download Zalo account avatar")
 			} else {

@@ -252,7 +252,6 @@ func convertHistoryRow(row historyRow) *bridgev2.ConvertedMessagePart {
 		}
 	case "sticker":
 		label = "Sticker"
-		content.MsgType = event.MsgNotice
 	case "link":
 		label = "🔗"
 	case "location":
@@ -265,6 +264,19 @@ func convertHistoryRow(row historyRow) *bridgev2.ConvertedMessagePart {
 	default:
 		content.MsgType = event.MsgNotice
 		content.Body = "Unsupported Zalo message: " + text
+	}
+	if historyMediaKinds[row.Kind] && link == "" {
+		link = historyMediaFallback(row)
+		if link == "" {
+			content.MsgType = event.MsgNotice
+			content.Body = label + " was not bridged: Zalo sent no download link"
+			if row.Kind == "sticker" {
+				content.Body = label + " was not bridged: Zalo sent no sticker id"
+			}
+			if text != "" && text != label {
+				content.Body += "\n" + text
+			}
+		}
 	}
 	if content.Body == "" {
 		var parts []string
@@ -288,6 +300,67 @@ func convertHistoryRow(row historyRow) *bridgev2.ConvertedMessagePart {
 		content.Body = head
 	}
 	return &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}
+}
+
+// historyMediaKinds are the phone-sync kinds that need a link to be shown.
+var historyMediaKinds = map[string]bool{
+	"photo": true, "gif": true, "video": true, "voice": true, "file": true, "sticker": true,
+}
+
+// historyMediaFallback picks a known substitute link for a media row whose
+// href is missing: the static sticker image, or a photo's own thumbnail.
+// Renewal and cloud download are not used: no verified request exists for
+// inbound media. Other kinds return "" so the row becomes a notice.
+func historyMediaFallback(row historyRow) string {
+	switch row.Kind {
+	case "sticker":
+		if u, ok := stickerImageURL(row.StickerCatID, row.StickerID); ok {
+			return u
+		}
+	case "photo":
+		if thumb := strings.TrimSpace(row.ThumbURL); trustedZaloHTTPS(thumb) {
+			return thumb
+		}
+	}
+	return ""
+}
+
+// trustedZaloDomains mirrors the netpolicy AllowZalo host list.
+var trustedZaloDomains = []string{"zalo.me", "zaloapp.com", "zdn.vn", "zadn.vn"}
+
+// trustedZaloHTTPS reports whether raw is an https URL on port 443 of a
+// Zalo-owned host, without userinfo.
+func trustedZaloHTTPS(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" {
+		return false
+	}
+	if port := u.Port(); port != "" && port != "443" {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	for _, domain := range trustedZaloDomains {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
+// stickerImageURL returns the static image URL the maintained reference
+// client (ctdozlite chat.rs sticker_image_url, mirroring the desktop bundle)
+// draws for a received sticker: the built-in set (catId 0, ids 1..30) is a
+// stc-chat thumbnail, every other sticker id is the webpc rendition. No RPC
+// is made. ok is false when the ids cannot name a sticker.
+func stickerImageURL(catID, id int64) (string, bool) {
+	if id <= 0 || catID < 0 {
+		return "", false
+	}
+	sid := strconv.FormatInt(id, 10)
+	if catID == 0 && id <= 30 {
+		return "https://stc-chat.zdn.vn/images/stickers/default/thumb/" + sid + ".png", true
+	}
+	return "https://api.zaloapp.com/api/emoticon/sticker/webpc?eid=" + sid + "&size=130", true
 }
 
 func convertRemoteMessage(msg RemoteMessage) (*bridgev2.ConvertedMessagePart, error) {
@@ -392,6 +465,8 @@ func convertLivePart(ctx context.Context, up mediaUploader, roomID id.RoomID, ms
 		return noticePart(friendRequestText(msg.Notice))
 	case zalolib.LiveKindCall:
 		return noticePart(callNoticeText(msg.Notice))
+	case zalolib.LiveKindSticker:
+		return convertLiveSticker(ctx, up, roomID, msg, fetch)
 	}
 	if msg.Kind.IsMedia() {
 		return convertLiveMedia(ctx, up, roomID, msg, fetch)
@@ -444,8 +519,18 @@ func callNoticeText(n *zalolib.LiveNotice) string {
 
 func convertLiveMedia(ctx context.Context, up mediaUploader, roomID id.RoomID, msg zalolib.LiveMessage, fetch mediaFetcher) *bridgev2.ConvertedMessagePart {
 	label := liveMediaLabels[msg.Kind]
+	noLink := noticePart(label + " was not bridged: Zalo sent no download link")
+	// A photo without a full-size URL falls back to its own thumbnail from a
+	// trusted host. Other kinds do not: their thumbnail is not the media.
+	fromThumb := false
+	if msg.Media != nil && msg.Media.URL == "" && (msg.Kind == zalolib.LiveKindPhoto || msg.Kind == zalolib.LiveKindDoodle) && trustedZaloHTTPS(msg.Media.ThumbURL) {
+		media := *msg.Media
+		media.URL = media.ThumbURL
+		msg.Media = &media
+		fromThumb = true
+	}
 	if msg.Media == nil || msg.Media.URL == "" {
-		return noticePart(label + " was not bridged: Zalo sent no download link")
+		return noLink
 	}
 	if up == nil || fetch == nil {
 		return noticePart(label + " was not bridged: media upload is unavailable")
@@ -456,6 +541,10 @@ func convertLiveMedia(ctx context.Context, up mediaUploader, roomID id.RoomID, m
 		return noticePart(label + " was not bridged: download from Zalo failed")
 	}
 	mimeType := liveMediaMIME(msg, contentType)
+	if fromThumb && !strings.HasPrefix(mimeType, "image/") {
+		zerolog.Ctx(ctx).Warn().Str("mime_type", mimeType).Str("wire_type", msg.WireType).Msg("Zalo photo thumbnail is not an image")
+		return noLink
+	}
 	fileName := liveMediaFileName(msg, mimeType)
 	mxc, file, err := up.UploadMedia(ctx, roomID, data, fileName, mimeType)
 	if err != nil || (mxc == "" && file == nil) {

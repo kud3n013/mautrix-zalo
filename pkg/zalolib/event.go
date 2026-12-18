@@ -459,6 +459,7 @@ const (
 	LiveKindReaction      LiveKind = "reaction"
 	LiveKindFriendRequest LiveKind = "friend_request"
 	LiveKindCall          LiveKind = "call"
+	LiveKindSticker       LiveKind = "sticker"
 	LiveKindUnsupported   LiveKind = "unsupported"
 )
 
@@ -479,6 +480,14 @@ type LiveMedia struct {
 	Title       string
 	Description string
 	FileExt     string
+}
+
+// LiveSticker is the identity of a chat.sticker: catId (alias cateId) and
+// id (alias stickerId). CatID 0 is the built-in set. The bridge draws the
+// static image URL from these ids; no sticker_detail RPC is made.
+type LiveSticker struct {
+	CatID int64
+	ID    int64
 }
 
 // ReactionTarget is one rMsg entry. MsgID is gMsgID (the server msgId; the
@@ -565,10 +574,12 @@ type LiveMessage struct {
 	TimestampMillis int64
 	Text            string
 	Media           *LiveMedia
+	Sticker         *LiveSticker
 	Reaction        *LiveReaction
 	Notice          *LiveNotice
 	// Unsupported is set when the payload was recognized but cannot be
-	// rendered (unknown wire type, media without a URL, invalid reaction).
+	// rendered (unknown wire type, media without a URL, invalid reaction,
+	// sticker without ids).
 	Unsupported string
 }
 
@@ -782,6 +793,9 @@ func classifyLiveContent(msg *LiveMessage, raw json.RawMessage) {
 		return
 	case WireTypeReaction:
 		classifyLiveReaction(msg, contentObject(raw))
+		return
+	case WireTypeSticker:
+		classifyLiveSticker(msg, contentObject(raw))
 		return
 	case WireTypeRecommended:
 		classifyRecommended(msg, contentObject(raw))

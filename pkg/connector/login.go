@@ -12,6 +12,7 @@ import (
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/id"
 )
 
 const (
@@ -65,6 +66,22 @@ func (z *ZaloConnector) CreateLogin(ctx context.Context, user *bridgev2.User, fl
 type CookieLogin struct {
 	User *bridgev2.User
 	Main *ZaloConnector
+
+	// newLogin overrides User.NewLogin in tests.
+	newLogin loginCreator
+}
+
+// loginCreator stores a new user login; it is bridgev2.User.NewLogin outside tests.
+type loginCreator func(context.Context, *database.UserLogin, *bridgev2.NewLoginParams) (*bridgev2.UserLogin, error)
+
+func newLoginFunc(user *bridgev2.User, override loginCreator) loginCreator {
+	if override != nil {
+		return override
+	}
+	if user == nil {
+		return nil
+	}
+	return user.NewLogin
 }
 
 var (
@@ -116,6 +133,15 @@ func (l *CookieLogin) SubmitCookies(ctx context.Context, cookies map[string]stri
 	if err != nil {
 		return nil, loginError(err)
 	}
+	if l == nil {
+		return nil, fmt.Errorf("zalo: login is missing the Matrix user")
+	}
+	return completeLogin(ctx, l.Main, newLoginFunc(l.User, l.newLogin), session, account, cookies)
+}
+
+// completeLogin stores a login for an authenticated session. Cookie and QR
+// logins both finish here so they refresh the account profile identically.
+func completeLogin(ctx context.Context, main *ZaloConnector, create loginCreator, session Session, account RemoteAccount, cookies map[string]string) (*bridgev2.LoginStep, error) {
 	row, err := newLoginRow(account, cookies)
 	if err != nil {
 		return nil, err
@@ -124,16 +150,20 @@ func (l *CookieLogin) SubmitCookies(ctx context.Context, cookies map[string]stri
 		meta := provider.SessionMetadata()
 		row.Metadata.(*UserLoginMetadata).SessionMetadata = &meta
 	}
-	if l == nil || l.User == nil {
+	if create == nil {
 		return nil, fmt.Errorf("zalo: login is missing the Matrix user")
 	}
-	ul, err := l.User.NewLogin(ctx, row, &bridgev2.NewLoginParams{DeleteOnConflict: true})
+	ul, err := create(ctx, row, &bridgev2.NewLoginParams{DeleteOnConflict: true})
 	if err != nil {
 		return nil, err
 	}
+	// Refresh before connecting: NewLogin merges the stored profile over the
+	// fresh row, and the connect-time refresh skips an avatar it already has.
+	if err := refreshRemoteProfile(ctx, ul, session, account); err != nil {
+		ul.Log.Warn().Str("error", stripQuery(err.Error())).Msg("Failed to refresh Zalo account profile after login")
+	}
 	connectNewLogin(ul.Bridge.BackgroundCtx, ul.Client)
-	startLoginPhoneSync(l.Main, ul.Client)
-	_ = refreshRemoteProfile(ctx, ul, session)
+	startLoginPhoneSync(main, ul.Client)
 	name := account.DisplayName
 	if name == "" {
 		name = account.UserID
@@ -185,21 +215,67 @@ type remoteAvatarProvider interface {
 	avatarForUpload(context.Context) ([]byte, string, string, error)
 }
 
-func refreshRemoteProfile(ctx context.Context, login *bridgev2.UserLogin, session Session) error {
-	provider, ok := session.(remoteAvatarProvider)
-	if !ok || login == nil || login.Bridge == nil || login.Bridge.Bot == nil {
+// refreshRemoteProfile writes the authoritative account name onto the login and
+// uploads the account avatar. A failed fetch or an empty MXC URI keeps the
+// cached avatar.
+func refreshRemoteProfile(ctx context.Context, login *bridgev2.UserLogin, session Session, account RemoteAccount) error {
+	if login == nil || login.UserLogin == nil {
 		return nil
 	}
-	data, mimeType, fileName, err := provider.avatarForUpload(ctx)
-	if err != nil || len(data) == 0 {
-		return err
+	applyAccountProfile(login, account)
+	provider, ok := session.(remoteAvatarProvider)
+	if !ok || login.Bridge == nil || login.Bridge.Bot == nil {
+		return saveLoginProfile(ctx, login)
 	}
-	avatar, _, err := login.Bridge.Bot.UploadMedia(ctx, "", data, fileName, mimeType)
-	if err != nil || avatar == "" {
-		return err
+	meta, _ := login.Metadata.(*UserLoginMetadata)
+	data, mimeType, fileName, err := provider.avatarForUpload(ctx)
+	if err == nil && len(data) == 0 {
+		return saveLoginProfile(ctx, login)
+	}
+	var avatar id.ContentURIString
+	if err == nil {
+		avatar, _, err = login.Bridge.Bot.UploadMedia(ctx, "", data, fileName, mimeType)
+		if err == nil && avatar == "" {
+			err = errors.New("zalo: Matrix returned an empty URI for the account avatar")
+		}
+	}
+	if err != nil {
+		// Keep the cached MXC, but forget the stored source URL so the
+		// connect-time refresh retries instead of treating it as uploaded.
+		if meta != nil {
+			meta.AvatarURL = ""
+		}
+		return errors.Join(err, saveLoginProfile(ctx, login))
 	}
 	login.RemoteProfile.Avatar = avatar
-	if login.Bridge.DB != nil {
+	if meta != nil && account.AvatarURL != "" {
+		meta.AvatarURL = account.AvatarURL
+	}
+	return saveLoginProfile(ctx, login)
+}
+
+func applyAccountProfile(login *bridgev2.UserLogin, account RemoteAccount) {
+	meta, _ := login.Metadata.(*UserLoginMetadata)
+	if account.UserID != "" {
+		login.RemoteProfile.Username = account.UserID
+	}
+	if account.DisplayName != "" {
+		login.RemoteName = account.DisplayName
+		login.RemoteProfile.Name = account.DisplayName
+		if meta != nil {
+			meta.DisplayName = account.DisplayName
+		}
+	}
+	if account.Phone != "" {
+		login.RemoteProfile.Phone = account.Phone
+		if meta != nil {
+			meta.Phone = account.Phone
+		}
+	}
+}
+
+func saveLoginProfile(ctx context.Context, login *bridgev2.UserLogin) error {
+	if login.Bridge != nil && login.Bridge.DB != nil {
 		return login.Save(ctx)
 	}
 	return nil

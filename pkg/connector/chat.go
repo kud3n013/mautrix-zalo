@@ -68,6 +68,10 @@ func (c *ZaloClient) GetUserInfo(ctx context.Context, ghost *bridgev2.Ghost) (*b
 func (c *ZaloClient) planChatResyncs(ctx context.Context, chats []RemoteChat) ([]*simplevent.ChatResync, []string, error) {
 	events := make([]*simplevent.ChatResync, 0, len(chats))
 	var skipped []string
+	latest, err := c.history().latestByChat(ctx, c.loginID())
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Could not load stored history for chat resync")
+	}
 	for _, chat := range chats {
 		evt, err := c.chatResync(ctx, chat)
 		if err != nil {
@@ -81,6 +85,22 @@ func (c *ZaloClient) planChatResyncs(ctx context.Context, chats []RemoteChat) ([
 			}
 			return nil, skipped, err
 		}
+		if ts, found := latest[string(evt.PortalKey.ID)]; found {
+			evt.ChatInfo.CanBackfill = true
+			evt.LatestMessageTS = unixMillis(ts)
+			delete(latest, string(evt.PortalKey.ID))
+		}
+		events = append(events, evt)
+	}
+	// A crash after a phone batch was saved may have prevented its resync.
+	// Restore these rooms from the saved thread identity, preserving groups.
+	for chatID, ts := range latest {
+		evt, ok := c.phoneSyncResync(nil, chatID, phoneSyncThread{newest: ts, isGroup: zalolib.IsGroupConversationID(chatID)})
+		if !ok {
+			skipped = append(skipped, chatID)
+			continue
+		}
+		evt.ChatInfo.CanBackfill = true
 		events = append(events, evt)
 	}
 	return events, skipped, nil

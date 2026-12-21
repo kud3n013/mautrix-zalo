@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: Apache-2.0
+package connector
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"hash/fnv"
+	"net"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"go.mau.fi/mautrix-zalo/pkg/zalolib"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
+)
+
+// Zalo uses a millisecond client ID. A burst can include several calls in
+// one millisecond, including uploads and texts in different conversations.
+var lastClientID atomic.Int64
+
+func nextClientID() string {
+	for {
+		prev := lastClientID.Load()
+		n := max(time.Now().UnixMilli(), prev+1)
+		if lastClientID.CompareAndSwap(prev, n) {
+			return strconv.FormatInt(n, 10)
+		}
+	}
+}
+
+const outboxSchema = `CREATE TABLE IF NOT EXISTS zalo_outbox (
+ login_id TEXT NOT NULL, mxid TEXT NOT NULL, chat TEXT NOT NULL,
+ room TEXT NOT NULL, sender TEXT NOT NULL, txn TEXT NOT NULL, client_id BIGINT NOT NULL,
+ kind TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL, remote_id TEXT NOT NULL DEFAULT '',
+ ts BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(login_id,mxid), UNIQUE(login_id,client_id))`
+
+type outgoingJob struct {
+	login, mxid, chat, room, sender, txn, clientID, kind, body, state, remote string
+	ts                                                                        int64
+}
+
+const sendColumns = "login_id,mxid,chat,room,sender,txn,client_id,kind,body,state,remote_id,ts"
+
+func (j *outgoingJob) scan(row interface{ Scan(...any) error }) error {
+	return row.Scan(&j.login, &j.mxid, &j.chat, &j.room, &j.sender, &j.txn, &j.clientID, &j.kind, &j.body, &j.state, &j.remote, &j.ts)
+}
+
+type identifiedTextSender interface {
+	sendTextID(context.Context, string, string, string) (RemoteMessage, error)
+}
+
+var (
+	errUploadOffline = errors.New("zalo: upload unavailable before delivery")
+	errSendPending   = bridgev2.WrapErrorInStatus(errors.New("Zalo message queued for retry")).WithStatus(event.MessageStatusPending).WithErrorAsMessage()
+	errSendUnknown   = bridgev2.WrapErrorInStatus(errors.New("Zalo delivery unconfirmed. Check the conversation before resending.")).WithStatus(event.MessageStatusFail).WithIsCertain(false).WithErrorAsMessage()
+)
+
+// Keep concurrent uploads in one chat from stalling unrelated recipients.
+func (c *ZaloClient) outgoingLock(chat string) *sync.Mutex {
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(chat))
+	return &c.outboxMu[hash.Sum32()%uint32(len(c.outboxMu))]
+}
+
+func (c *ZaloClient) sendQueuedMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (RemoteMessage, error) {
+	chat := string(msg.Portal.ID)
+	sender, ok := c.session.(identifiedTextSender)
+	if !ok || c.connector == nil || c.connector.delivery == nil {
+		if msg.Content.MsgType != event.MsgText {
+			return c.sendAttachment(ctx, msg.Content, chat, nextClientID())
+		}
+		return c.session.SendText(ctx, chat, msg.Content.Body)
+	}
+	if msg.Event == nil || msg.Event.ID == "" || msg.Event.RoomID == "" || c.login == nil || msg.Portal.MXID != msg.Event.RoomID {
+		return RemoteMessage{}, errors.New("zalo: missing outgoing event identity")
+	}
+	lock := c.outgoingLock(chat)
+	lock.Lock()
+	defer lock.Unlock()
+	payload := msg.Content.Body
+	if msg.Content.MsgType != event.MsgText {
+		raw, err := json.Marshal(msg.Content)
+		if err != nil {
+			return RemoteMessage{}, err
+		}
+		payload = string(raw)
+	}
+	s := c.connector.delivery
+	login := string(c.login.ID)
+	// Never replace a job on Matrix redelivery, even after a crash.
+	_, err := s.db.Exec(ctx, `INSERT INTO zalo_outbox(login_id,mxid,chat,room,sender,txn,client_id,kind,body,state)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued') ON CONFLICT(login_id,mxid) DO NOTHING`, login, msg.Event.ID, chat, msg.Event.RoomID, msg.Event.Sender, msg.InputTransactionID, nextClientID(), msg.Content.MsgType, payload)
+	if err != nil {
+		return RemoteMessage{}, err
+	}
+	var j outgoingJob
+	if err = j.scan(s.db.QueryRow(ctx, "SELECT "+sendColumns+" FROM zalo_outbox WHERE login_id=$1 AND mxid=$2", login, msg.Event.ID)); err != nil {
+		return RemoteMessage{}, err
+	}
+	if j.chat != chat || j.room != string(msg.Event.RoomID) || j.sender != string(msg.Event.Sender) {
+		return RemoteMessage{}, errors.New("zalo: outgoing identity mismatch")
+	}
+	return c.submit(ctx, sender, &j)
+}
+
+// The write-ahead 'uncertain' state is essential: a restart between POST
+// and receipt must not silently submit the same text twice.
+func (c *ZaloClient) submit(ctx context.Context, sender identifiedTextSender, j *outgoingJob) (RemoteMessage, error) {
+	s := c.connector.delivery
+	if j.remote != "" {
+		return RemoteMessage{ChatID: j.chat, ID: j.remote, TimestampUnixMillis: j.ts}, nil
+	}
+	if j.state != "queued" {
+		return RemoteMessage{}, errSendUnknown
+	}
+	res, err := s.db.Exec(ctx, `UPDATE zalo_outbox SET state='uncertain'
+ WHERE login_id=$1 AND mxid=$2 AND state='queued' AND NOT EXISTS
+ (SELECT 1 FROM zalo_outbox WHERE login_id=$1 AND chat=$3 AND client_id<$4 AND state='queued')`, j.login, j.mxid, j.chat, j.clientID)
+	if err != nil {
+		return RemoteMessage{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return RemoteMessage{}, errSendPending
+	}
+	j.state = "uncertain"
+	var sent RemoteMessage
+	if j.kind == string(event.MsgText) {
+		sent, err = sender.sendTextID(ctx, j.chat, j.body, j.clientID)
+	} else {
+		var content event.MessageEventContent
+		if err = json.Unmarshal([]byte(j.body), &content); err == nil {
+			sent, err = c.sendAttachment(ctx, &content, j.chat, j.clientID)
+		}
+	}
+	if err != nil {
+		var dial *net.OpError
+		if (errors.As(err, &dial) && dial.Op == "dial") || errors.Is(err, errUploadOffline) {
+			// A failed TCP connection never submitted the request.
+			_, err = s.db.Exec(context.WithoutCancel(ctx), "UPDATE zalo_outbox SET state='queued' WHERE login_id=$1 AND mxid=$2 AND state='uncertain'", j.login, j.mxid)
+			if err == nil {
+				j.state = "queued"
+				return RemoteMessage{}, errSendPending
+			}
+		}
+		return RemoteMessage{}, errSendUnknown
+	}
+	if !validOpaqueID(sent.ID) || sent.ID == "0" || sent.ID == "-1" || sent.TimestampUnixMillis <= 0 {
+		return RemoteMessage{}, errSendUnknown
+	}
+	if err = s.accept(context.WithoutCancel(ctx), j, sent.ID, sent.TimestampUnixMillis); err != nil {
+		return RemoteMessage{}, errSendUnknown
+	}
+	return sent, nil
+}
+
+func (s *deliveryStore) accept(ctx context.Context, j *outgoingJob, mid string, ts int64) error {
+	_, err := s.db.Exec(ctx, "UPDATE zalo_outbox SET state='accepted',remote_id=$3,ts=$4,body='' WHERE login_id=$1 AND mxid=$2", j.login, j.mxid, mid, ts)
+	if err == nil {
+		j.state = "accepted"
+		j.remote = mid
+		j.ts = ts
+		j.body = ""
+	}
+	return err
+}
+
+// Resolve only a self echo with the original client ID in the same login
+// and conversation. Never equate two independent sends by matching text.
+func (c *ZaloClient) reconcileEcho(ctx context.Context, m zalolib.LiveMessage) (bool, error) {
+	if !m.FromSelf || m.CliMsgID == "" || m.MsgID == "" {
+		return false, nil
+	}
+	if _, err := strconv.ParseInt(m.CliMsgID, 10, 64); err != nil {
+		return false, nil
+	}
+	lock := c.outgoingLock(m.ConversationID)
+	lock.Lock()
+	defer lock.Unlock()
+	s := c.connector.delivery
+	var j outgoingJob
+	err := j.scan(s.db.QueryRow(ctx, "SELECT "+sendColumns+" FROM zalo_outbox WHERE login_id=$1 AND chat=$2 AND client_id=$3 AND state<>'queued'", c.login.ID, m.ConversationID, m.CliMsgID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if j.remote != "" && j.remote != m.MsgID {
+		return false, nil
+	}
+	if j.state == "uncertain" {
+		if j.kind != string(event.MsgText) || m.Kind != zalolib.LiveKindText || j.body != m.Text {
+			return false, nil
+		}
+		if err = s.accept(ctx, &j, m.MsgID, m.TimestampMillis); err != nil {
+			return false, err
+		}
+	}
+	if j.state == "accepted" && time.Since(time.UnixMilli(j.ts)) < 5*time.Second {
+		// Allow the ordinary bridgev2 response to create the mapping first.
+		return true, nil
+	}
+	if j.state != "done" {
+		return true, c.finishSend(ctx, &j)
+	}
+	return true, nil
+}
+
+// Normally bridgev2 writes the mapping after HandleMatrixMessage returns.
+// A deferred send or a process crash can leave that step unfinished.
+func (c *ZaloClient) finishSend(ctx context.Context, j *outgoingJob) error {
+	br := c.login.Bridge
+	mid, err := MakeMessageID(networkid.PortalID(j.chat), j.remote)
+	if err != nil {
+		return err
+	}
+	part, err := br.DB.Message.GetFirstPartByID(ctx, c.login.ID, mid)
+	if err != nil {
+		return err
+	}
+	if part == nil {
+		key, err := c.portalKey(j.chat)
+		if err != nil {
+			return err
+		}
+		portal, err := br.GetExistingPortalByKey(ctx, key)
+		if err != nil {
+			return err
+		}
+		if portal == nil || portal.MXID != id.RoomID(j.room) {
+			return errors.New("zalo: pending room changed")
+		}
+		br.GetGhostByID(ctx, c.remoteUserID)
+		part = &database.Message{ID: mid, MXID: id.EventID(j.mxid), Room: key, SenderMXID: id.UserID(j.sender), SenderID: c.remoteUserID, Timestamp: time.UnixMilli(j.ts), SendTxnID: networkid.RawTransactionID(j.txn), Metadata: &MessageMetadata{RemoteID: j.remote}}
+		if err = br.DB.Message.Insert(ctx, part); err != nil {
+			return err
+		}
+		c.sendJobStatus(ctx, j, bridgev2.MessageStatus{Status: event.MessageStatusSuccess})
+	}
+	if part.Room.ID != networkid.PortalID(j.chat) || part.SenderID != c.remoteUserID {
+		return errors.New("zalo: delivery mapping mismatch")
+	}
+	_, err = c.connector.delivery.db.Exec(ctx, "UPDATE zalo_outbox SET state='done' WHERE login_id=$1 AND mxid=$2", j.login, j.mxid)
+	return err
+}
+
+func (c *ZaloClient) sendJobStatus(ctx context.Context, j *outgoingJob, status bridgev2.MessageStatus) {
+	c.login.Bridge.Matrix.SendMessageStatus(ctx, &status, &bridgev2.MessageStatusEventInfo{RoomID: id.RoomID(j.room), SourceEventID: id.EventID(j.mxid), Sender: id.UserID(j.sender), EventType: event.EventMessage, MessageType: event.MessageType(j.kind), StreamOrder: j.ts})
+}
+
+func (c *ZaloClient) runOutbox(ctx context.Context) {
+	sender, ok := c.session.(identifiedTextSender)
+	if !ok {
+		return
+	}
+	t := time.NewTicker(10 * time.Second)
+	defer t.Stop()
+	for {
+		if err := c.retryMessages(ctx, sender); err != nil && ctx.Err() == nil {
+			c.login.Log.Warn().Msg("Zalo message queue recovery deferred")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (c *ZaloClient) retryMessages(ctx context.Context, sender identifiedTextSender) error {
+	s := c.connector.delivery
+	// Give the normal bridgev2 save path time to finish before reconciliation.
+	rows, err := s.db.Query(ctx, "SELECT "+sendColumns+" FROM zalo_outbox WHERE login_id=$1 AND state IN ('queued','accepted') AND client_id<$2 ORDER BY client_id LIMIT 100", c.login.ID, time.Now().Add(-5*time.Second).UnixMilli())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var jobs []outgoingJob
+	for rows.Next() {
+		var j outgoingJob
+		if err = j.scan(rows); err != nil {
+			return err
+		}
+		jobs = append(jobs, j)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	for i := range jobs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		j := &jobs[i]
+		key, err := c.portalKey(j.chat)
+		if err != nil {
+			return err
+		}
+		p, err := c.login.Bridge.GetExistingPortalByKey(ctx, key)
+		if err != nil {
+			return err
+		}
+		if p == nil || p.MXID != id.RoomID(j.room) || j.sender != string(c.login.UserMXID) {
+			continue
+		}
+		lock := c.outgoingLock(j.chat)
+		lock.Lock()
+		if j.state == "queued" {
+			_, err = c.submit(ctx, sender, j)
+			if errors.Is(err, errSendUnknown) {
+				c.sendJobStatus(ctx, j, errSendUnknown)
+			}
+		}
+		if j.state == "accepted" {
+			err = c.finishSend(ctx, j)
+		}
+		lock.Unlock()
+		if err != nil && !errors.Is(err, errSendPending) && !errors.Is(err, errSendUnknown) {
+			return err
+		}
+	}
+	return nil
+}

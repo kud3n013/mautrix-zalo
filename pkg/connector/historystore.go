@@ -74,6 +74,14 @@ func newHistoryStore(ctx context.Context, db *dbutil.Database) (*historyStore, e
 	if db == nil {
 		return nil, fmt.Errorf("zalo: no database for phone history")
 	}
+	if _, err := db.Exec(ctx, aliasSchema); err != nil {
+		return nil, err
+	}
+	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS zalo_phone_progress (
+		login_id TEXT NOT NULL, chat_id TEXT NOT NULL, completed_ts BIGINT NOT NULL,
+		PRIMARY KEY(login_id,chat_id))`); err != nil {
+		return nil, fmt.Errorf("zalo: initialize phone progress: %w", err)
+	}
 	if _, err := db.Exec(ctx, historySchema); err != nil {
 		return nil, fmt.Errorf("zalo: create phone history table: %w", err)
 	}
@@ -95,8 +103,8 @@ func newHistoryStore(ctx context.Context, db *dbutil.Database) (*historyStore, e
 	return &historyStore{db: db}, nil
 }
 
-// Insert stores messages, ignoring ones already present. It returns how many
-// rows were new.
+// Insert counts newly stored messages. A later sync can also recover an
+// attachment or a sticker ID for the same message without replacing its text.
 func (h *historyStore) Insert(ctx context.Context, loginID string, msgs []phonesync.SyncedMessage) (int, error) {
 	if h == nil || len(msgs) == 0 {
 		return 0, nil
@@ -104,6 +112,11 @@ func (h *historyStore) Insert(ctx context.Context, loginID string, msgs []phones
 	added := 0
 	err := h.db.DoTxn(ctx, nil, func(ctx context.Context) error {
 		for _, m := range msgs {
+			canonical, err := canonicalMessageID(ctx, h.db, loginID, m.ThreadID, m.SenderID, m.CliMsgID, m.MsgID)
+			if err != nil {
+				return err
+			}
+			m.MsgID = canonical
 			res, err := h.db.Exec(ctx, `
 				INSERT INTO zalo_phone_history (login_id, `+historyColumns+`)
 				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
@@ -113,13 +126,70 @@ func (h *historyStore) Insert(ctx context.Context, loginID string, msgs []phones
 			if err != nil {
 				return err
 			}
-			if n, err := res.RowsAffected(); err == nil {
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if n > 0 {
 				added += int(n)
+				continue
+			}
+			if err := h.refreshAttachment(ctx, loginID, m); err != nil {
+				return err
 			}
 		}
 		return nil
 	})
 	return added, err
+}
+
+// Do not downgrade known metadata or reassign a message to another sender.
+// A renewed signed link may replace an expired one from the same message.
+func (h *historyStore) refreshAttachment(ctx context.Context, loginID string, m phonesync.SyncedMessage) error {
+	if m.Kind == "sticker" && m.StickerID > 0 && m.StickerCatID >= 0 {
+		_, err := h.db.Exec(ctx, `UPDATE zalo_phone_history SET sticker_cat_id=$1, sticker_id=$2
+			WHERE login_id=$3 AND chat_id=$4 AND msg_id=$5 AND sender_id=$6 AND ts=$7
+			AND kind='sticker' AND sticker_id=0`, m.StickerCatID, m.StickerID, loginID, m.ThreadID, m.MsgID, m.SenderID, m.Timestamp)
+		return err
+	}
+	url, thumb := m.MediaURL, m.ThumbURL
+	if !trustedZaloHTTPS(url) {
+		url = ""
+	}
+	if !trustedZaloHTTPS(thumb) {
+		thumb = ""
+	}
+	if url == "" && thumb == "" {
+		return nil
+	}
+	_, err := h.db.Exec(ctx, `UPDATE zalo_phone_history SET
+		media_url=COALESCE(NULLIF($1, ''),media_url), thumb_url=COALESCE(NULLIF($2, ''),thumb_url),
+		media_missing=CASE WHEN $1<>'' THEN false ELSE media_missing END
+		WHERE login_id=$3 AND chat_id=$4 AND msg_id=$5 AND sender_id=$6 AND ts=$7 AND kind=$8`,
+		url, thumb, loginID, m.ThreadID, m.MsgID, m.SenderID, m.Timestamp, m.Kind)
+	return err
+}
+
+// latestByChat includes inactive conversations absent from the live friends list.
+func (h *historyStore) latestByChat(ctx context.Context, loginID string) (map[string]int64, error) {
+	if h == nil || loginID == "" {
+		return nil, nil
+	}
+	rows, err := h.db.Query(ctx, `SELECT chat_id, MAX(ts) FROM zalo_phone_history WHERE login_id=$1 GROUP BY chat_id`, loginID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make(map[string]int64)
+	for rows.Next() {
+		var chatID string
+		var ts int64
+		if err := rows.Scan(&chatID, &ts); err != nil {
+			return nil, err
+		}
+		result[chatID] = ts
+	}
+	return result, rows.Err()
 }
 
 // MaxTimestamp returns the newest stored timestamp for a chat, or 0.
@@ -222,4 +292,27 @@ func parseHistoryCursor(raw string) (int64, string, bool) {
 		return 0, "", false
 	}
 	return ts, id, true
+}
+
+// A batch may start with the newest messages. Never resume from MAX(ts)
+// after a timeout, a partial transfer or a crash between batches.
+func (h *historyStore) completedThrough(ctx context.Context, login, chat string) int64 {
+	var ts int64
+	if err := h.db.QueryRow(ctx, "SELECT completed_ts FROM zalo_phone_progress WHERE login_id=$1 AND chat_id=$2", login, chat).Scan(&ts); err != nil {
+		return 0
+	}
+	return ts
+}
+
+func (h *historyStore) recordCompleted(ctx context.Context, login string, threads map[string]phoneSyncThread) error {
+	return h.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		for chat, thread := range threads {
+			if _, err := h.db.Exec(ctx, `INSERT INTO zalo_phone_progress(login_id,chat_id,completed_ts)
+				VALUES($1,$2,$3) ON CONFLICT(login_id,chat_id) DO UPDATE SET completed_ts=excluded.completed_ts
+				WHERE zalo_phone_progress.completed_ts<excluded.completed_ts`, login, chat, thread.newest); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

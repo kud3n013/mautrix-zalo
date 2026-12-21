@@ -11,9 +11,8 @@ type StickerDetailRequest struct {
 }
 
 // StickerDetail holds the image fields of a sticker_detail response (zca-js
-// StickerDetail model). stickerWebpUrl may be null on the wire. The bridge
-// does not call this RPC for inbound stickers; it draws the static URL from
-// StickerImageURL instead.
+// StickerDetail model). stickerWebpUrl may be null on the wire. The connector
+// can resolve animated assets before falling back to StickerImageURL.
 type StickerDetail struct {
 	ID             int64  `json:"id"`
 	CateID         int64  `json:"cateId"`

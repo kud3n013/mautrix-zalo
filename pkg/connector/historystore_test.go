@@ -14,6 +14,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
 
 	"go.mau.fi/mautrix-zalo/pkg/phonesync"
 )
@@ -158,14 +159,11 @@ func TestConvertHistoryRow(t *testing.T) {
 		body string
 	}{
 		{historyRow{Kind: "text", Text: "hello"}, event.MsgText, "hello"},
-		{historyRow{Kind: "photo", Text: "cat", MediaURL: "https://f.zdn.vn/a.jpg"}, event.MsgText, "📷 Photo: cat\nhttps://f.zdn.vn/a.jpg"},
-		{historyRow{Kind: "file", FileName: "a.pdf", MediaURL: "https://f.zdn.vn/a.pdf"}, event.MsgText, "📎 File: a.pdf\nhttps://f.zdn.vn/a.pdf"},
-		{historyRow{Kind: "sticker"}, event.MsgNotice, "Sticker was not bridged: Zalo sent no sticker id"},
 		{historyRow{Kind: "call", Text: "📞 Voice call (0:18)"}, event.MsgNotice, "📞 Voice call (0:18)"},
 		{historyRow{Kind: "unsupported", Text: "message type 99"}, event.MsgNotice, "Unsupported Zalo message: message type 99"},
 	}
 	for _, tc := range cases {
-		part := convertHistoryRow(tc.row)
+		part := convertHistoryRow(context.Background(), nil, "", tc.row, nil)
 		if part.Content.MsgType != tc.typ || part.Content.Body != tc.body {
 			t.Errorf("%s: got %s %q", tc.row.Kind, part.Content.MsgType, part.Content.Body)
 		}
@@ -242,5 +240,181 @@ func TestHistoryCursor(t *testing.T) {
 		if _, _, ok := parseHistoryCursor(bad); ok {
 			t.Errorf("accepted %q", bad)
 		}
+	}
+}
+
+func TestHistorySameMillisecondPagesAndRetries(t *testing.T) {
+	ctx := context.Background()
+	client, store, sess := newTestHistoryClient(t)
+	msgs := historyMsgs(5)
+	for i := range msgs {
+		msgs[i].Timestamp = msgs[0].Timestamp
+	}
+	if _, err := store.Insert(ctx, "9999", msgs); err != nil {
+		t.Fatal(err)
+	}
+	portal := &bridgev2.Portal{Portal: &database.Portal{PortalKey: networkid.PortalKey{ID: "1111", Receiver: "9999"}}}
+	sess.recent = []RemoteMessage{
+		{ChatID: "1111", ID: "e1", SenderID: "1111", TimestampUnixMillis: msgs[0].Timestamp, Text: "duplicate"},
+		{ChatID: "2222", ID: "wrong", SenderID: "2222", TimestampUnixMillis: msgs[0].Timestamp, Text: "unrelated"},
+	}
+	for i := 0; i < 2; i++ {
+		resp, err := client.FetchMessages(ctx, bridgev2.FetchMessagesParams{Portal: portal, Forward: true, Count: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !resp.AggressiveDeduplication || !resp.HasMore || !resp.MarkRead || resp.Messages[1].Parts[0].Content.Body != "me" {
+			t.Fatalf("bad forward response: %+v", resp)
+		}
+		ids := backfillIDs(resp.Messages)
+		for resp.HasMore {
+			resp, err = client.FetchMessages(ctx, bridgev2.FetchMessagesParams{Portal: portal, Cursor: resp.Cursor, Count: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !resp.AggressiveDeduplication || len(resp.Messages) == 0 {
+				t.Fatal("no progress or deduplication disabled")
+			}
+			ids = append(backfillIDs(resp.Messages), ids...)
+		}
+		if strings.Join(ids, ",") != "1111/a1,1111/b1,1111/c1,1111/d1,1111/e1" {
+			t.Fatalf("ids %v", ids)
+		}
+	}
+	anchor := &database.Message{ID: "1111/b1", Timestamp: time.UnixMilli(msgs[0].Timestamp)}
+	resp, err := client.FetchMessages(ctx, bridgev2.FetchMessagesParams{Portal: portal, AnchorMessage: anchor, Forward: true, Count: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resp.AggressiveDeduplication || strings.Join(backfillIDs(resp.Messages), ",") != "1111/a1,1111/c1,1111/d1,1111/e1" {
+		t.Fatalf("catchup = %+v", resp)
+	}
+}
+
+func TestHistoryReimportFillsMissingMediaOnlyForSameMessage(t *testing.T) {
+	ctx := context.Background()
+	_, store, _ := newTestHistoryClient(t)
+	rows := historyMsgs(3)
+	rows[0].Kind = "sticker"
+	rows[1].Kind, rows[2].Kind = "photo", "file"
+	for i := range rows {
+		rows[i].MediaMissing = true
+	}
+	if _, err := store.Insert(ctx, "9999", rows); err != nil {
+		t.Fatal(err)
+	}
+	rows[0].StickerCatID, rows[0].StickerID = 5, 25
+	rows[1].MediaURL, rows[1].ThumbURL = "https://f.zdn.vn/image", "https://f.zdn.vn/thumb"
+	rows[2].MediaURL, rows[2].SenderID = "https://f.zdn.vn/file", "other"
+	rows[0].Text = "new text"
+	if n, err := store.Insert(ctx, "9999", rows); err != nil || n != 0 {
+		t.Fatalf("reimport %d %v", n, err)
+	}
+	rows[1].MediaURL, rows[1].ThumbURL = "http://bad.example", ""
+	if _, err := store.Insert(ctx, "9999", rows); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Newer(ctx, "9999", "1111", 0, 10)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("rows %v %v", got, err)
+	}
+	if got[0].StickerID != 25 || got[0].StickerCatID != 5 || got[0].Text != "ma" || got[1].MediaMissing ||
+		got[1].MediaURL != "https://f.zdn.vn/image" || got[1].ThumbURL != "https://f.zdn.vn/thumb" || got[2].MediaURL != "" {
+		t.Fatalf("unexpected rows %+v", got)
+	}
+}
+
+func TestHistoryRestoresInactiveRooms(t *testing.T) {
+	ctx := context.Background()
+	client, store, _ := newTestHistoryClient(t)
+	rows := historyMsgs(3)
+	rows[1].ThreadID = "g5555"
+	rows[2].ThreadID = "3333"
+	rows[2].SenderID = "3333"
+	if _, err := store.Insert(ctx, "9999", rows); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Insert(ctx, "other", []phonesync.SyncedMessage{{ThreadID: "5555", MsgID: "x1", Timestamp: rows[0].Timestamp}}); err != nil {
+		t.Fatal(err)
+	}
+	events, skipped, err := client.planChatResyncs(ctx, []RemoteChat{{ID: "1111", Kind: ChatKindDM}, {ID: "2222", Kind: ChatKindDM}})
+	if err != nil || len(events) != 4 || len(skipped) != 0 {
+		t.Fatalf("events %d skipped %v err %v", len(events), skipped, err)
+	}
+	want := map[networkid.PortalID]bool{"1111": true, "2222": false, "g5555": true, "3333": true}
+	for _, evt := range events {
+		expect, ok := want[evt.PortalKey.ID]
+		if !ok || evt.ChatInfo.CanBackfill != expect || evt.LatestMessageTS.IsZero() == expect || evt.PortalKey.Receiver != "9999" {
+			t.Fatalf("event %+v", evt)
+		}
+		if evt.PortalKey.ID == "g5555" && *evt.ChatInfo.Type != database.RoomTypeDefault {
+			t.Fatal("group became DM")
+		}
+		delete(want, evt.PortalKey.ID)
+	}
+}
+
+type historyUploadBot struct {
+	bridgev2.MatrixAPI
+	rooms []id.RoomID
+}
+
+func (b *historyUploadBot) UploadMedia(_ context.Context, room id.RoomID, data []byte, name, mime string) (id.ContentURIString, *event.EncryptedFileInfo, error) {
+	b.rooms = append(b.rooms, room)
+	return "mxc://example.org/encrypted", &event.EncryptedFileInfo{}, nil
+}
+
+func TestHistoryBackfillUsesEncryptedRoomUploadsInBothDirections(t *testing.T) {
+	ctx := context.Background()
+	client, store, _ := newTestHistoryClient(t)
+	bot := &historyUploadBot{}
+	client.login.Bridge = &bridgev2.Bridge{Bot: bot}
+	portal := &bridgev2.Portal{Portal: &database.Portal{PortalKey: networkid.PortalKey{ID: "g11", Receiver: "9999"}, MXID: "!group:example.org"}}
+	rows := historyMsgs(2)
+	rows[0].ThreadID, rows[0].Kind, rows[0].StickerID = "g11", "sticker", 9
+	rows[1].ThreadID, rows[1].Kind, rows[1].MediaURL = "g11", "photo", "https://f.zdn.vn/p"
+	if _, err := store.Insert(ctx, "9999", rows); err != nil {
+		t.Fatal(err)
+	}
+	prev := liveMediaFetch
+	t.Cleanup(func() { liveMediaFetch = prev })
+	liveMediaFetch = fakeFetch(webpBytes, "image/webp", nil, nil)
+	params := bridgev2.FetchMessagesParams{Portal: portal, Forward: true, Count: 1}
+	for i, typ := range []event.Type{event.EventMessage, event.EventSticker} {
+		resp, err := client.FetchMessages(ctx, params)
+		if err != nil || len(resp.Messages) != 1 {
+			t.Fatalf("page %d: %+v %v", i, resp, err)
+		}
+		part := resp.Messages[0].Parts[0]
+		if part.Type != typ || part.Content.URL != "" || part.Content.File == nil || part.Content.File.URL != "mxc://example.org/encrypted" ||
+			len(bot.rooms) != i+1 || bot.rooms[i] != portal.MXID || resp.Messages[0].Sender.IsFromMe != (i == 0) {
+			t.Fatalf("page %d wrong upload %+v %+v", i, part, bot.rooms)
+		}
+		params.Forward = false
+		params.Cursor = resp.Cursor
+	}
+}
+
+func TestPartialPhoneImportKeepsLastCompleteBoundary(t *testing.T) {
+	ctx := t.Context()
+	c, h, _ := newTestHistoryClient(t)
+	login := c.loginID()
+	rows := historyMsgs(3)
+	chat := rows[0].ThreadID
+	if _, err := h.Insert(ctx, login, rows[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.recordCompleted(ctx, login, map[string]phoneSyncThread{chat: {newest: rows[0].Timestamp}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Insert(ctx, login, rows[2:]); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := newHistoryStore(ctx, h.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restarted.completedThrough(ctx, login, chat) != rows[0].Timestamp || restarted.completedThrough(ctx, "other", chat) != 0 || restarted.MaxTimestamp(ctx, login, chat) != rows[2].Timestamp {
+		t.Fatal("partial batch advanced transfer checkpoint")
 	}
 }

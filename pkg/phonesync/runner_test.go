@@ -524,3 +524,11 @@ func TestQueueCursorAndControlQueues(t *testing.T) {
 		t.Fatalf("queues = %v", got)
 	}
 }
+
+func TestSingleThreadPhoneTransferScope(t *testing.T) {
+	ru := newRun(NewRunner(nil, zerolog.Nop()), Options{UIN: "99", OnlyThread: "g123"})
+	got := ru.resolveTargets(t.Context(), []Conversation{{ConvID: "oneone/123", LastTS: 1}, {ConvID: "group/123", LastTS: 1}, {ConvID: "group/456", LastTS: 1}})
+	if len(got) != 1 || got[0].partition != "group/123" {
+		t.Fatal(got)
+	}
+}

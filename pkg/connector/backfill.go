@@ -9,6 +9,7 @@ import (
 	"mime"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,13 +30,13 @@ import (
 var _ bridgev2.BackfillingNetworkAPIWithLimits = (*ZaloClient)(nil)
 
 // GetBackfillMaxBatchCount lets backfill_queue.max_batches_override.dm (or
-// .group for "g"-prefixed portals) control how much history the queue sends.
+// .group or .group_dm for "g"-prefixed portals) control how much history the queue sends.
 func (c *ZaloClient) GetBackfillMaxBatchCount(ctx context.Context, portal *bridgev2.Portal, task *database.BackfillTask) int {
 	if c == nil || c.login == nil || c.login.Bridge == nil {
 		return 0
 	}
 	if portal != nil && portal.Portal != nil && zalolib.IsGroupConversationID(string(portal.ID)) {
-		return c.login.Bridge.Config.Backfill.Queue.GetOverride("group")
+		return c.login.Bridge.Config.Backfill.Queue.GetOverride("group", "group_dm")
 	}
 	return c.login.Bridge.Config.Backfill.Queue.GetOverride("dm")
 }
@@ -70,12 +71,25 @@ func (c *ZaloClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 	}
 	byID := make(map[string]*bridgev2.BackfillMessage)
 	if store != nil {
-		rows, err := store.Newer(ctx, loginID, chatID, anchorTS, limit)
+		// Include siblings at the anchor millisecond. IDs, not timestamps,
+		// distinguish messages sent in the same burst.
+		rows, err := store.Newer(ctx, loginID, chatID, anchorTS-1, limit+1)
 		if err != nil {
 			return nil, err
 		}
+		if params.AnchorMessage != nil {
+			if room, id, err := ParseMessageID(params.AnchorMessage.ID); err == nil && string(room) == chatID {
+				rows = slices.DeleteFunc(rows, func(row historyRow) bool { return row.MsgID == id })
+			}
+		}
+		if len(rows) > limit {
+			rows = rows[len(rows)-limit:]
+		}
 		for i := range rows {
-			msg, err := c.historyBackfillMessage(rows[i])
+			msg, err := c.historyBackfillMessage(ctx, params.Portal, rows[i])
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if err != nil {
 				zerolog.Ctx(ctx).Warn().Err(err).Str("message_id", rows[i].MsgID).Msg("Skipping malformed phone history message")
 				continue
@@ -83,7 +97,14 @@ func (c *ZaloClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 			byID[string(msg.ID)] = msg
 		}
 	}
-	recent, err := c.session.ListMessages(ctx, chatID, limit)
+	// Live sessions already consume the account-wide stream. ListMessages
+	// uses a single DM-only snapshot across the account. Issuing that request
+	// for every room would both rate-limit sync and lose rich content.
+	var recent []RemoteMessage
+	var err error
+	if _, live := c.session.(liveEventPoller); !live {
+		recent, err = c.session.ListMessages(ctx, chatID, limit)
+	}
 	if err != nil {
 		if len(byID) == 0 {
 			return nil, err
@@ -91,12 +112,15 @@ func (c *ZaloClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to fetch recent Zalo messages; using phone history only")
 	}
 	for _, msg := range recent {
-		if msg.TimestampUnixMillis <= anchorTS {
+		if msg.ChatID != chatID || msg.TimestampUnixMillis < anchorTS {
 			continue
 		}
 		backfill, err := c.backfillMessage(params.Portal.ID, msg)
 		if err != nil {
 			return nil, err
+		}
+		if params.AnchorMessage != nil && params.AnchorMessage.ID == backfill.ID {
+			continue
 		}
 		if _, ok := byID[string(backfill.ID)]; !ok {
 			byID[string(backfill.ID)] = backfill
@@ -107,8 +131,10 @@ func (c *ZaloClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 		converted = converted[len(converted)-limit:]
 	}
 	resp := &bridgev2.FetchMessagesResponse{
-		Messages: converted,
-		Forward:  true,
+		Messages:                converted,
+		Forward:                 true,
+		AggressiveDeduplication: true,
+		MarkRead:                params.AnchorMessage == nil,
 		// Seed the backward queue from the oldest phone message returned.
 		UpdateBackfillTask: params.AnchorMessage == nil,
 	}
@@ -146,14 +172,17 @@ func (c *ZaloClient) fetchOlder(ctx context.Context, store *historyStore, loginI
 	}
 	converted := make([]*bridgev2.BackfillMessage, 0, len(rows))
 	for _, row := range rows {
-		msg, err := c.historyBackfillMessage(row)
+		msg, err := c.historyBackfillMessage(ctx, params.Portal, row)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Str("message_id", row.MsgID).Msg("Skipping malformed phone history message")
 			continue
 		}
 		converted = append(converted, msg)
 	}
-	resp := &bridgev2.FetchMessagesResponse{Messages: converted, HasMore: more, Forward: false}
+	resp := &bridgev2.FetchMessagesResponse{Messages: converted, HasMore: more, Forward: false, AggressiveDeduplication: true}
 	if len(rows) > 0 {
 		resp.Cursor = networkid.PaginationCursor(historyCursor(rows[0].Timestamp, rows[0].MsgID))
 	}
@@ -200,7 +229,7 @@ func (c *ZaloClient) backfillMessage(chatID networkid.PortalID, msg RemoteMessag
 	}, nil
 }
 
-func (c *ZaloClient) historyBackfillMessage(row historyRow) (*bridgev2.BackfillMessage, error) {
+func (c *ZaloClient) historyBackfillMessage(ctx context.Context, portal *bridgev2.Portal, row historyRow) (*bridgev2.BackfillMessage, error) {
 	if row.MsgID == "" || row.Timestamp <= 0 {
 		return nil, fmt.Errorf("zalo: phone history message is missing an id or timestamp")
 	}
@@ -216,9 +245,19 @@ func (c *ZaloClient) historyBackfillMessage(row historyRow) (*bridgev2.BackfillM
 	if err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var up mediaUploader
+	if c.login != nil && c.login.Bridge != nil && portalRoomID(portal) != "" {
+		// Use the bot to upload to hungryserv. Passing the destination room
+		// makes bridgev2 encrypt the attachment when needed.
+		up = c.login.Bridge.Bot
+	}
+	part := convertHistoryRow(ctx, up, portalRoomID(portal), row, c.mediaFetch(row.StickerCatID, row.StickerID))
 	sentAt := unixMillis(row.Timestamp)
 	return &bridgev2.BackfillMessage{
-		ConvertedMessage: &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{convertHistoryRow(row)}},
+		ConvertedMessage: &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}},
 		Sender:           sender,
 		ID:               messageID,
 		Timestamp:        sentAt,
@@ -226,10 +265,33 @@ func (c *ZaloClient) historyBackfillMessage(row historyRow) (*bridgev2.BackfillM
 	}, nil
 }
 
-// convertHistoryRow renders a phone history message. Media is linked rather
-// than re-uploaded: Zalo CDN URLs are public and history can hold thousands
-// of attachments.
-func convertHistoryRow(row historyRow) *bridgev2.ConvertedMessagePart {
+// Render attachments through the same trusted download/upload path as live
+// messages. A signed CDN URL must never become the body of a media event.
+func convertHistoryRow(ctx context.Context, up mediaUploader, roomID id.RoomID, row historyRow, fetch mediaFetcher) *bridgev2.ConvertedMessagePart {
+	kind := zalolib.LiveKind(row.Kind)
+	if kind.IsMedia() || kind == zalolib.LiveKindSticker {
+		msg := zalolib.LiveMessage{Kind: kind, MsgID: row.MsgID, ConversationID: row.ChatID}
+		if kind == zalolib.LiveKindSticker {
+			msg.Sticker = &zalolib.LiveSticker{CatID: row.StickerCatID, ID: row.StickerID}
+		} else {
+			media := &zalolib.LiveMedia{URL: strings.TrimSpace(row.MediaURL), ThumbURL: strings.TrimSpace(row.ThumbURL), Title: row.Text}
+			if kind == zalolib.LiveKindFile {
+				media.Title = row.FileName
+				media.FileExt = path.Ext(row.FileName)
+			}
+			msg.Media = media
+		}
+		part := convertLivePart(ctx, up, roomID, msg, fetch)
+		if part.Content.MsgType == event.MsgNotice {
+			if name := strings.TrimSpace(row.FileName); name != "" && !strings.Contains(name, "://") {
+				part.Content.Body += "\n" + name
+			}
+			if caption := strings.TrimSpace(row.Text); caption != "" && caption != row.FileName && !strings.Contains(caption, "://") {
+				part.Content.Body += "\n" + caption
+			}
+		}
+		return part
+	}
 	content := &event.MessageEventContent{MsgType: event.MsgText}
 	text := strings.TrimSpace(row.Text)
 	link := strings.TrimSpace(row.MediaURL)
@@ -237,21 +299,6 @@ func convertHistoryRow(row historyRow) *bridgev2.ConvertedMessagePart {
 	switch row.Kind {
 	case "text":
 		content.Body = row.Text
-	case "photo":
-		label = "📷 Photo"
-	case "gif":
-		label = "🎞️ GIF"
-	case "video":
-		label = "🎬 Video"
-	case "voice":
-		label = "🎤 Voice message"
-	case "file":
-		label = "📎 File"
-		if name := strings.TrimSpace(row.FileName); name != "" {
-			label += ": " + name
-		}
-	case "sticker":
-		label = "Sticker"
 	case "link":
 		label = "🔗"
 	case "location":
@@ -264,19 +311,6 @@ func convertHistoryRow(row historyRow) *bridgev2.ConvertedMessagePart {
 	default:
 		content.MsgType = event.MsgNotice
 		content.Body = "Unsupported Zalo message: " + text
-	}
-	if historyMediaKinds[row.Kind] && link == "" {
-		link = historyMediaFallback(row)
-		if link == "" {
-			content.MsgType = event.MsgNotice
-			content.Body = label + " was not bridged: Zalo sent no download link"
-			if row.Kind == "sticker" {
-				content.Body = label + " was not bridged: Zalo sent no sticker id"
-			}
-			if text != "" && text != label {
-				content.Body += "\n" + text
-			}
-		}
 	}
 	if content.Body == "" {
 		var parts []string
@@ -300,29 +334,6 @@ func convertHistoryRow(row historyRow) *bridgev2.ConvertedMessagePart {
 		content.Body = head
 	}
 	return &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}
-}
-
-// historyMediaKinds are the phone-sync kinds that need a link to be shown.
-var historyMediaKinds = map[string]bool{
-	"photo": true, "gif": true, "video": true, "voice": true, "file": true, "sticker": true,
-}
-
-// historyMediaFallback picks a known substitute link for a media row whose
-// href is missing: the static sticker image, or a photo's own thumbnail.
-// Renewal and cloud download are not used: no verified request exists for
-// inbound media. Other kinds return "" so the row becomes a notice.
-func historyMediaFallback(row historyRow) string {
-	switch row.Kind {
-	case "sticker":
-		if u, ok := stickerImageURL(row.StickerCatID, row.StickerID); ok {
-			return u
-		}
-	case "photo":
-		if thumb := strings.TrimSpace(row.ThumbURL); trustedZaloHTTPS(thumb) {
-			return thumb
-		}
-	}
-	return ""
 }
 
 // trustedZaloDomains mirrors the netpolicy AllowZalo host list.
@@ -520,34 +531,45 @@ func callNoticeText(n *zalolib.LiveNotice) string {
 func convertLiveMedia(ctx context.Context, up mediaUploader, roomID id.RoomID, msg zalolib.LiveMessage, fetch mediaFetcher) *bridgev2.ConvertedMessagePart {
 	label := liveMediaLabels[msg.Kind]
 	noLink := noticePart(label + " was not bridged: Zalo sent no download link")
-	// A photo without a full-size URL falls back to its own thumbnail from a
-	// trusted host. Other kinds do not: their thumbnail is not the media.
-	fromThumb := false
-	if msg.Media != nil && msg.Media.URL == "" && (msg.Kind == zalolib.LiveKindPhoto || msg.Kind == zalolib.LiveKindDoodle) && trustedZaloHTTPS(msg.Media.ThumbURL) {
-		media := *msg.Media
-		media.URL = media.ThumbURL
-		msg.Media = &media
-		fromThumb = true
+	if msg.Media == nil {
+		return noLink
 	}
-	if msg.Media == nil || msg.Media.URL == "" {
+	media := *msg.Media
+	msg.Media = &media
+	if !trustedZaloHTTPS(media.URL) {
+		media.URL = ""
+	}
+	// Only a photo's own preview can stand in for expired or absent media.
+	// An unrelated preview must never be sent as a video, file, or voice note.
+	canPreview := (msg.Kind == zalolib.LiveKindPhoto || msg.Kind == zalolib.LiveKindDoodle) &&
+		trustedZaloHTTPS(media.ThumbURL) && media.URL != media.ThumbURL
+	if media.URL == "" && !canPreview {
 		return noLink
 	}
 	if up == nil || fetch == nil {
 		return noticePart(label + " was not bridged: media upload is unavailable")
 	}
-	data, contentType, err := fetch(ctx, msg.Media.URL)
-	if err != nil {
-		zerolog.Ctx(ctx).Warn().Str("error", stripQuery(err.Error())).Str("wire_type", msg.WireType).Msg("Failed to download Zalo media")
-		return noticePart(label + " was not bridged: download from Zalo failed")
+	var data []byte
+	var contentType string
+	var err error
+	if media.URL != "" {
+		data, contentType, err = fetch(ctx, media.URL)
+	}
+	if canPreview && ctx.Err() == nil && (err != nil || len(data) == 0 || !strings.HasPrefix(liveMediaMIME(msg, contentType), "image/")) {
+		media.URL = media.ThumbURL
+		data, contentType, err = fetch(ctx, media.URL)
+		if err == nil && !strings.HasPrefix(liveMediaMIME(msg, contentType), "image/") {
+			return noLink
+		}
 	}
 	mimeType := liveMediaMIME(msg, contentType)
-	if fromThumb && !strings.HasPrefix(mimeType, "image/") {
-		zerolog.Ctx(ctx).Warn().Str("mime_type", mimeType).Str("wire_type", msg.WireType).Msg("Zalo photo thumbnail is not an image")
-		return noLink
+	if err != nil || len(data) == 0 || !mediaTypeMatches(msg.Kind, mimeType) {
+		zerolog.Ctx(ctx).Warn().Str("wire_type", msg.WireType).Msg("Failed to download Zalo media")
+		return noticePart(label + " was not bridged: download from Zalo failed")
 	}
 	fileName := liveMediaFileName(msg, mimeType)
 	mxc, file, err := up.UploadMedia(ctx, roomID, data, fileName, mimeType)
-	if err != nil || (mxc == "" && file == nil) {
+	if err != nil || mxc == "" {
 		if err != nil {
 			zerolog.Ctx(ctx).Warn().Err(err).Str("wire_type", msg.WireType).Msg("Failed to upload Zalo media to Matrix")
 		}
@@ -575,6 +597,21 @@ func convertLiveMedia(ctx context.Context, up mediaUploader, roomID id.RoomID, m
 	return &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}
 }
 
+func mediaTypeMatches(kind zalolib.LiveKind, mimeType string) bool {
+	switch kind {
+	case zalolib.LiveKindPhoto, zalolib.LiveKindDoodle:
+		return strings.HasPrefix(mimeType, "image/")
+	case zalolib.LiveKindGIF:
+		return strings.HasPrefix(mimeType, "image/") || strings.HasPrefix(mimeType, "video/")
+	case zalolib.LiveKindVideo:
+		return strings.HasPrefix(mimeType, "video/")
+	case zalolib.LiveKindVoice:
+		return strings.HasPrefix(mimeType, "audio/") || mimeType == "video/mp4"
+	default:
+		return true
+	}
+}
+
 func liveMediaMsgType(kind zalolib.LiveKind, mimeType string) event.MessageType {
 	switch kind {
 	case zalolib.LiveKindPhoto, zalolib.LiveKindDoodle:
@@ -586,6 +623,11 @@ func liveMediaMsgType(kind zalolib.LiveKind, mimeType string) event.MessageType 
 		return event.MsgImage
 	case zalolib.LiveKindVideo:
 		return event.MsgVideo
+	case zalolib.LiveKindFile:
+		if strings.HasPrefix(mimeType, "audio/") {
+			return event.MsgAudio
+		}
+		return event.MsgFile
 	case zalolib.LiveKindVoice:
 		return event.MsgAudio
 	default:

@@ -17,14 +17,29 @@ func (z *ZaloConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (z *ZaloConnector) GetBridgeInfoVersion() (info, capabilities int) {
-	return 2, 1
+	return 2, 2
 }
 
-// roomCaps advertises only the Matrix features the current HTTP client can
-// deliver. Text is handled by HandleMatrixMessage; rich message types and
-// synchronization features remain rejected.
+// Mark these paths partial: unknown stickers become photos and fresh
+// video/voice sends use ordinary files. Only photo sends carry captions.
+func mediaFeatures(mime string, caption event.CapabilitySupportLevel) *event.FileFeatures {
+	return &event.FileFeatures{
+		MimeTypes: map[string]event.CapabilitySupportLevel{mime: event.CapLevelPartialSupport},
+		MaxSize:   maxLiveMediaBytes, Caption: caption,
+	}
+}
+
 var roomCaps = &event.RoomFeatures{
-	ID:                  "fi.mau.zalo.capabilities.2026_12_15",
+	ID: "fi.mau.zalo.capabilities.media.v2",
+	File: event.FileFeatureMap{
+		event.MsgImage:      mediaFeatures("image/*", event.CapLevelPartialSupport),
+		event.CapMsgSticker: mediaFeatures("image/*", event.CapLevelRejected),
+		event.MsgFile:       mediaFeatures("*/*", event.CapLevelRejected),
+		event.MsgVideo:      mediaFeatures("video/*", event.CapLevelRejected),
+		event.CapMsgGIF:     mediaFeatures("*/*", event.CapLevelRejected),
+		event.MsgAudio:      mediaFeatures("audio/*", event.CapLevelRejected),
+		event.CapMsgVoice:   mediaFeatures("audio/*", event.CapLevelRejected),
+	},
 	Reply:               event.CapLevelRejected,
 	Thread:              event.CapLevelRejected,
 	Edit:                event.CapLevelRejected,

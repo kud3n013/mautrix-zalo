@@ -185,11 +185,11 @@ func TestLivePollBaselineWaitsForSuccessfulPoll(t *testing.T) {
 		}
 		return zalolib.LastMsgsBatch{Messages: []zalolib.LiveMessage{old}}, nil
 	})
-	client.pollLiveOnce(context.Background(), poller)
+	client.pollLiveOnce(context.Background(), poller, nil)
 	if client.baselineReady {
 		t.Fatal("baseline marked ready after a failed poll")
 	}
-	client.pollLiveOnce(context.Background(), poller)
+	client.pollLiveOnce(context.Background(), poller, nil)
 	if !client.baselineReady {
 		t.Fatal("baseline not ready after a successful poll")
 	}

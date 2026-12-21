@@ -53,6 +53,7 @@ type ZaloClient struct {
 	remoteUserID  networkid.UserID
 	pollCancel    context.CancelFunc
 	pollMu        sync.Mutex
+	outboxMu      [64]sync.Mutex
 	seenMessages  map[string]struct{}
 	baselineReady bool
 	phoneSync     phoneSyncState
@@ -327,6 +328,9 @@ func (c *ZaloClient) connectOutcome(ctx context.Context) ([]*simplevent.ChatResy
 	if err != nil {
 		return nil, stateForErr(fmt.Errorf("zalo: session user id: %w", err))
 	}
+	if c.login != nil && c.login.UserLogin != nil && c.login.ID != "" && string(c.login.ID) != account.UserID {
+		return nil, status.BridgeState{StateEvent: status.StateBadCredentials, Error: StateErrorSessionIncomplete, Message: "stored login belongs to a different Zalo account"}
+	}
 	c.session = session
 	c.remoteUserID = userID
 	if provider, ok := session.(interface{ SessionMetadata() SessionMetadata }); ok {
@@ -341,6 +345,15 @@ func (c *ZaloClient) connectOutcome(ctx context.Context) ([]*simplevent.ChatResy
 	chats, err := session.ListChats(ctx)
 	if err != nil {
 		return nil, stateForErr(err)
+	}
+	if directory, ok := session.(interface {
+		ListGroups(context.Context) ([]RemoteChat, error)
+	}); ok {
+		groups, groupErr := directory.ListGroups(ctx)
+		if groupErr != nil {
+			zerolog.Ctx(ctx).Warn().Msg("Zalo group directory incomplete")
+		}
+		chats = mergeGroups(chats, groups)
 	}
 	events, skipped, err := c.planChatResyncs(ctx, chats)
 	if err != nil {

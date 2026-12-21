@@ -5,18 +5,21 @@ package connector
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
+	"strings"
 
 	"go.mau.fi/mautrix-zalo/pkg/zalolib"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
 )
 
-// matrixMediaSender is optional so the Matrix adapter can expose the concrete
-// outbound protocol operation without changing the receive/session interface.
-// A live transport implements this in its own branch.
+// Matrix owns the temporary file. The sender consumes it before the download
+// callback returns, including encrypted attachments decrypted by bridgev2.
 type matrixMediaSender interface {
-	SendMedia(context.Context, string, zalolib.SendRequest) (RemoteMessage, error)
+	SendMedia(context.Context, zalolib.SendRequest, io.ReaderAt, int64) (RemoteMessage, error)
 }
 
 func (c *ZaloClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (*bridgev2.MatrixMessageResponse, error) {
@@ -34,17 +37,14 @@ func (c *ZaloClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 	var err error
 	switch msg.Content.MsgType {
 	case event.MsgText:
-		sent, err = c.session.SendText(ctx, string(msg.Portal.ID), msg.Content.Body)
-	case event.MsgImage, event.MsgFile, event.MsgAudio, event.MsgVideo, event.MessageType("m.sticker"):
-		request, requestErr := matrixMediaRequest(msg.Content, string(msg.Portal.ID))
-		if requestErr != nil {
-			return nil, requestErr
-		}
-		media, ok := c.session.(matrixMediaSender)
-		if !ok {
+		sent, err = c.sendQueuedMessage(ctx, msg)
+	case event.MsgImage, event.MsgFile, event.MsgAudio, event.MsgVideo, event.CapMsgSticker:
+		if _, ok := c.session.(matrixMediaSender); !ok {
 			return nil, ErrNotImplemented
 		}
-		sent, err = media.SendMedia(ctx, string(msg.Portal.ID), request)
+		if _, err = matrixMediaRequest(msg.Content, string(msg.Portal.ID)); err == nil {
+			sent, err = c.sendQueuedMessage(ctx, msg)
+		}
 	default:
 		return nil, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, msg.Content.MsgType)
 	}
@@ -87,19 +87,39 @@ func matrixMediaRequest(content *event.MessageEventContent, conversationID strin
 		MediaURL:       string(content.URL),
 		FileName:       content.GetFileName(),
 	}
-	switch content.MsgType {
+	request.Group = zalolib.IsGroupConversationID(conversationID)
+	if content.File != nil {
+		request.MediaURL = string(content.File.URL)
+	}
+	if _, err := id.ContentURIString(request.MediaURL).Parse(); err != nil || request.MediaURL == "" {
+		return zalolib.SendRequest{}, fmt.Errorf("zalo: attachment requires a Matrix media URL")
+	}
+	if content.Info != nil {
+		request.MIMEType = content.Info.MimeType
+		if content.Info.Size > maxLiveMediaBytes {
+			return zalolib.SendRequest{}, bridgev2.ErrMediaTooLarge
+		}
+	}
+	request.Text = content.GetCaption()
+	switch content.GetCapMsgType() {
 	case event.MsgImage:
 		request.Kind = zalolib.SendPhoto
-	case event.MsgFile:
-		request.Kind = zalolib.SendFile
-	case event.MsgAudio:
-		request.Kind = zalolib.SendVoice
-	case event.MessageType("m.sticker"):
+	case event.CapMsgSticker:
 		request.Kind = zalolib.SendSticker
-	case event.MsgVideo:
-		return zalolib.SendRequest{}, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, content.MsgType)
+		request.Text = ""
+		request.FileName = "sticker"
+		if content.Info != nil && content.Info.BridgedSticker != nil && content.Info.BridgedSticker.Network == "zalo" {
+			request.StickerCatID, request.StickerID, _ = strings.Cut(content.Info.BridgedSticker.ID, ":")
+		}
+	case event.CapMsgVoice:
+		request.Kind = zalolib.SendVoice
+	case event.MsgFile, event.MsgAudio, event.MsgVideo, event.CapMsgGIF:
+		request.Kind = zalolib.SendFile
 	default:
 		return zalolib.SendRequest{}, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, content.MsgType)
+	}
+	if request.Text != "" && request.Kind != zalolib.SendPhoto {
+		return zalolib.SendRequest{}, bridgev2.ErrCaptionsNotAllowed
 	}
 	if err := request.Validate(); err != nil {
 		return zalolib.SendRequest{}, err
@@ -123,4 +143,26 @@ func (c *ZaloClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.
 		messageID = parsed
 	}
 	return c.session.MarkRead(ctx, string(msg.Portal.ID), messageID)
+}
+
+func (c *ZaloClient) sendAttachment(ctx context.Context, content *event.MessageEventContent, chat, clientID string) (sent RemoteMessage, err error) {
+	media, ok := c.session.(matrixMediaSender)
+	if !ok || c.connector == nil || c.connector.Bridge == nil || c.connector.Bridge.Bot == nil {
+		return RemoteMessage{}, ErrNotImplemented
+	}
+	request, err := matrixMediaRequest(content, chat)
+	if err != nil {
+		return RemoteMessage{}, err
+	}
+	request.ClientID = clientID
+	err = c.connector.Bridge.Bot.DownloadMediaToFile(ctx, id.ContentURIString(request.MediaURL), content.File, false, func(file *os.File) error {
+		stat, statErr := file.Stat()
+		if statErr != nil {
+			return statErr
+		}
+		var sendErr error
+		sent, sendErr = media.SendMedia(ctx, request, file, stat.Size())
+		return sendErr
+	})
+	return
 }

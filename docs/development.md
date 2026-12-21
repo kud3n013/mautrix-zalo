@@ -18,10 +18,21 @@ The module is `go.mau.fi/mautrix-zalo`, Go 1.26, the same mautrix revision as th
 gofmt -w .
 gofmt -l .
 go test ./...
+go test -race ./...
 go vet ./...
+make check
 go build -o mautrix-zalo ./cmd/mautrix-zalo
 ./build.sh
+git diff --check
+go version -m ./mautrix-zalo
 ```
+
+## Delivery checks
+
+The offline tests exercise repeated texts, matching timestamps, partial page rollback, reconnects, dropped confirmations, encrypted Matrix media and history edits. Keep test accounts and captured messages out of fixtures. On a private SQLite backup, verify schema initialization twice and compare login, room and message counts.
+
+For an authorized live pilot, enable `ZALO_CHAT_STREAM=1` on one process. Compare the running binary revision, CONNECTED log and registration. Check for reconnect loops, failed Matrix requests and queued work after a snapshot interval. In a designated DM and group compare numbered messages in both clients, including own-device echoes and recovery. Check attachments in the recipient client before claiming native support. Use `sync-phone here` and `sync-phone report` before widening the import. Disabling the environment flag on restart leaves saved work intact.
+
 
 `./build.sh` is `BINARY_NAME=mautrix-zalo go tool maubuild`. If `go.mod` is missing it exits 1 and prints that command. It does not download a module and it does not call bbctl. The same command is the builder stage of the Dockerfile. The Dockerfile does not build in a tree that has no `go.mod`.
 

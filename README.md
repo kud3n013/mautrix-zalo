@@ -1,20 +1,34 @@
 # mautrix-zalo
 
-Self-hosted Zalo bridge for a Beeper account. One foreground `mautrix-zalo` process dials hungryserv over the appservice websocket and, after a cookie login, Zalo's HTTPS API. Beeper does not dial this process, and there is no public address.
+Self-hosted Zalo bridge for a Beeper account. One foreground `mautrix-zalo` process dials hungryserv over the appservice websocket and, after PC QR login, Zalo's HTTPS API. Beeper does not dial this process, and there is no public address.
 
-## What is implemented
+## Messaging and recovery
 
-- Go module `go.mau.fi/mautrix-zalo`.
-- Matrix bridgev2 connector in `cmd/mautrix-zalo` and `pkg/connector`: config upgrader, QR login through the official Zalo PC flow, authenticated Zalo PC API session bootstrap, direct-chat portals, text send, recent-message polling, and portal/ghost metadata.
-- `pkg/zalolib`: local model of what the open `zalo-for-linux` tree actually contains (session-record checks, the `zpw_sek` cookie and the SHA-256 offline-cache key, session error classes, message identity, redaction, BinNet tag numbers). `Connect`, `Login`, `Send`, `FetchEvents`, and `DownloadMedia` return `ErrProtocolUnavailable`. That package does not dial the network and does not import mautrix.
-- Safeguards: `pkg/netpolicy` denies every dial unless a test opts into numeric loopback; `pkg/redact` strips credentials from logs; `pkg/configval` rejects protocol URLs and cookies in YAML; `pkg/sessionstore` keeps opaque checkpoints at mode 0600; `pkg/schemacheck` refuses framework table names in child SQL. Only `pkg/netpolicy` may import `net/http`.
-- Operator packaging: bbctl bridgev2 config shape, merge and check scripts, Docker entrypoint, systemd unit. The Python helpers check and edit YAML. They do not speak Zalo.
+The Go connector uses Matrix bridgev2 and the Zalo PC session. Direct chats and groups have separate per-login rooms. It discovers friends and joined groups, then uses live traffic and phone history to find other threads. The Android tablet is optional for testing.
 
-## What is blocked
+Set `ZALO_CHAT_STREAM=1` to pilot realtime chat queues. The stream and Sync V2 share a socket. The first successful HTTP snapshot records a baseline. Later snapshots reconcile new messages, including across restarts. The configured `network.poll_interval_seconds` accepts 5–3600 with an effective minimum of 30 seconds. Snapshot-only operation can miss a burst.
 
-The open `zalo-for-linux` repo is an Electron shell, so the live client was implemented from the official Zalo PC package's observed API contract and the independent ctdozlite protocol study. The supported path is native PC QR login, `getLoginInfo`, direct-chat discovery, direct text send, and recent-message polling. A browser cookie login is retained only as a compatibility fallback because Zalo may reject a web `zpw_sek` at the PC API endpoint. Groups, media, reactions, calls, and binary websocket sync remain out of scope. Read receipt submission is also not implemented.
+Incoming texts and self messages stay queued until the bridge records a Matrix mapping. The outbox records the original Matrix event and client ID. It retries confirmed pre-delivery network failures. If a send might have reached Zalo, check the conversation before resending. A matching text echo can settle the send. This requires an established login and an event delivered to the connector.
 
-`poll_interval_seconds` is the live poller interval. The connector and packaging checker require an integer from 5 to 3600. The first poll establishes a baseline; later direct-chat messages are queued as Matrix events.
+| Content | Zalo to Beeper | Beeper to Zalo |
+| --- | --- | --- |
+| Text | Live and phone history | DM and group sends |
+| Stickers | Verified catalog asset, then static image | Matching Zalo sticker, otherwise photo or file |
+| Images | Image, with thumbnail fallback | HD photo for decodable images, otherwise file |
+| Files, audio, video, voice | Matrix attachment where retrievable | Original file, including voice and video |
+
+Media sends are experimental. The connector limits files to 100 MiB and only supports outgoing captions on photos. Unavailable downloads retain a notice with available metadata. Actual playback, animation and composer support depend on the clients.
+
+## Import and check history
+
+Start in one existing Zalo room. Keep the primary phone online and approve each Sync V2 request in Zalo.
+
+- `!zalo sync-phone here` requests all available messages for that room after discovering the phone's conversation index.
+- `!zalo sync-phone report` checks saved history against bridge mappings, samples up to 25 mapped attachments and counts pending deliveries. It makes no edits.
+- `!zalo sync-phone` resumes from the last completed transfer, overlapping the boundary millisecond. `!zalo sync-phone full` requests all available direct and group history again, including unchanged chats. Use `!zalo sync-phone cancel` to stop a transfer.
+- Reply to an old placeholder with `!zalo repair-media` to check it. Repeat with `!zalo repair-media apply` to attempt one in-place edit after verifying the original. A full phone transfer may supply a fresh link. Expired files can remain unavailable.
+
+A transfer can only recover what Zalo returns. Keep backfill and its queue enabled with appropriate DM and group limits. Test a DM and a group before using full import. Existing rooms are reused. Gaps between already bridged messages appear in the report. Automatic middle insertion is disabled while ordering and notifications remain unverified.
 
 The binary is not started by bbctl.
 
@@ -29,8 +43,7 @@ License: Apache-2.0 (`LICENSE`).
 - One Beeper user and one Zalo login. Relay is off. Permissions name that one user and nobody else.
 - The Beeper chat-networks screen has no Zalo row. There are no spaces and no "start chat" entry. Setup is a DM to `@sh-zalobot:beeper.local`. Open a portal with the bot's `pm` command.
 - `bridgeType` stored by `bbctl config` is `bridgev2`, not `zalo`. A missing Zalo icon is not a failed registration.
-- Direct text send and recent-message polling are implemented. Do not expect media, stickers, reactions, typing, presence, read receipts, groups, or calls. Zalo end-to-end encrypted chats are unsupported until a separate protocol spike says otherwise.
-- Groups are out of scope unless that spike already listed them.
+- Group membership is partial. Outgoing reactions, typing, calls and end-to-end encrypted Zalo chats remain unsupported.
 - `encryption.require` stays true. The bridge must consume to-device events and device lists on the appservice transaction. Do not point this config at Synapse. hungryserv does not implement the full Matrix client-server API. `encryption.appservice: true` is not a Synapse setting.
 - hungryserv allows one websocket per registration. A second connection, including `bbctl proxy`, gets close `4001` `conn_replaced` and one side dies. Do not run `bbctl proxy`.
 - The homeserver URL is not stable. Read it from the file `bbctl config` wrote. Do not hardcode a host.

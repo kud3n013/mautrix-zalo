@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -86,9 +87,10 @@ func (c *ZaloClient) startPoller() {
 	if c == nil || c.login == nil || c.login.Bridge == nil {
 		return
 	}
+	wake := make(chan struct{}, 1)
 	var poll func(context.Context)
 	if live, ok := c.session.(liveEventPoller); ok {
-		poll = func(ctx context.Context) { c.pollLiveOnce(ctx, live) }
+		poll = func(ctx context.Context) { c.pollLiveOnce(ctx, live, wake) }
 	} else if poller, ok := c.session.(sessionPoller); ok {
 		poll = func(ctx context.Context) { c.pollOnce(ctx, poller) }
 	} else {
@@ -98,14 +100,21 @@ func (c *ZaloClient) startPoller() {
 	if c.pollCancel != nil {
 		c.pollCancel()
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(c.login.Log.WithContext(context.Background()))
 	c.pollCancel = cancel
 	c.seenMessages = make(map[string]struct{})
 	c.baselineReady = false
 	c.pollMu.Unlock()
-	interval := 15 * time.Second
+	if c.connector != nil && c.connector.delivery != nil {
+		go c.runDelivery(ctx, wake)
+		go c.runOutbox(ctx)
+		if os.Getenv("ZALO_CHAT_STREAM") == "1" {
+			go c.streamLoop(ctx, wake)
+		}
+	}
+	interval := 30 * time.Second
 	if c.connector != nil && c.connector.Config.PollIntervalSeconds >= 5 {
-		interval = time.Duration(c.connector.Config.PollIntervalSeconds) * time.Second
+		interval = time.Duration(max(30, c.connector.Config.PollIntervalSeconds)) * time.Second
 	}
 	go func() {
 		poll(ctx)
@@ -168,23 +177,44 @@ func (c *ZaloClient) markSeen(key string) bool {
 // pollLiveOnce runs one get-last-msgs poll, plus get-last-seen when the
 // session provides it. The first successful poll is a baseline: it records
 // what already exists and queues nothing.
-func (c *ZaloClient) pollLiveOnce(ctx context.Context, poller liveEventPoller) {
+func (c *ZaloClient) pollLiveOnce(ctx context.Context, poller liveEventPoller, wake chan<- struct{}) {
 	log := zerolog.Ctx(ctx)
 	batch, err := poller.PollLive(ctx)
 	if err != nil && ctx.Err() == nil {
 		log.Warn().Str("error", stripQuery(err.Error())).Msg("Zalo message poll failed")
 	}
-	if err == nil {
-		if source, ok := c.session.(receiptSource); ok {
-			receipts, rerr := source.GetLastSeen(ctx)
-			if rerr != nil && ctx.Err() == nil {
-				log.Warn().Str("error", stripQuery(rerr.Error())).Msg("Zalo receipt poll failed")
-			}
+	if err != nil {
+		return
+	}
+	if batch.Dropped > 0 || batch.PageMsgs > 0 {
+		log.Debug().Int("dropped", batch.Dropped).Int("page_msgs", batch.PageMsgs).Msg("Skipped unroutable Zalo items")
+	}
+	durable := c.connector != nil && c.connector.delivery != nil
+	if durable {
+		base, saveErr := c.ingest(ctx, batch, nil, wake)
+		if saveErr != nil {
+			log.Warn().Str("error_type", fmt.Sprintf("%T", saveErr)).Msg("Zalo snapshot was not saved")
+			return
+		}
+		if base {
+			return
+		}
+	}
+	// The receipt endpoint may stall. Messages are already on disk and
+	// available to the delivery worker by the time we call it.
+	if source, ok := c.session.(receiptSource); ok {
+		receipts, rerr := source.GetLastSeen(ctx)
+		if rerr != nil && ctx.Err() == nil {
+			log.Warn().Str("error", stripQuery(rerr.Error())).Msg("Zalo receipt poll failed")
+		}
+		if durable {
+			c.queueReceipts(receipts)
+		} else {
 			batch.Receipts = append(batch.Receipts, receipts...)
 		}
-		if batch.Dropped > 0 || batch.PageMsgs > 0 {
-			log.Debug().Int("dropped", batch.Dropped).Int("page_msgs", batch.PageMsgs).Msg("Skipped unroutable Zalo items")
-		}
+	}
+	if durable {
+		return
 	}
 	c.pollMu.Lock()
 	baseline := !c.baselineReady
@@ -206,21 +236,10 @@ func (c *ZaloClient) pollLiveOnce(ctx context.Context, poller liveEventPoller) {
 // already seen. With baseline set it only records state.
 func (c *ZaloClient) collectLiveEvents(ctx context.Context, batch zalolib.LastMsgsBatch, baseline bool) []bridgev2.RemoteEvent {
 	log := zerolog.Ctx(ctx)
-	state := c.live()
-	// Record every cliMsgId first so a reaction in the same batch resolves.
-	state.mu.Lock()
-	for _, msg := range batch.Messages {
-		if msg.MsgID != "" && msg.CliMsgID != "" && msg.Kind != zalolib.LiveKindReaction {
-			state.cliToMsg[msg.ConversationID+"\x00"+msg.CliMsgID] = msg.MsgID
-		}
-	}
-	state.mu.Unlock()
+	c.indexLiveBatch(batch)
 	var out []bridgev2.RemoteEvent
 	for i := range batch.Messages {
 		msg := batch.Messages[i]
-		if !msg.FromSelf {
-			c.rememberName(msg.SenderUID, msg.DisplayName)
-		}
 		if !c.markSeen("m\x00"+msg.ConversationID+"\x00"+msg.ID()) || baseline {
 			continue
 		}
@@ -330,11 +349,17 @@ func (c *ZaloClient) convertLiveMessage(ctx context.Context, portal *bridgev2.Po
 		return nil, fmt.Errorf("zalo: live message is nil")
 	}
 	var uploader mediaUploader
-	if intent != nil {
+	if c != nil && c.login != nil && c.login.Bridge != nil && c.login.Bridge.Bot != nil {
+		uploader = c.login.Bridge.Bot
+	} else if intent != nil {
 		uploader = intent
 	}
 	var roomID = portalRoomID(portal)
-	part := convertLivePart(ctx, uploader, roomID, *msg, liveMediaFetch)
+	fetch := liveMediaFetch
+	if msg.Sticker != nil && c != nil {
+		fetch = c.mediaFetch(msg.Sticker.CatID, msg.Sticker.ID)
+	}
+	part := convertLivePart(ctx, uploader, roomID, *msg, fetch)
 	return &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}}, nil
 }
 
@@ -448,17 +473,16 @@ func (c *ZaloClient) liveReceiptEvents(entry zalolib.ReceiptEntry, baseline bool
 // fields, including groupMsgs. Defined here, next to the poller, because the
 // parser lives in zalolib.ParseLastMsgs.
 func (s *liveSession) PollLive(ctx context.Context) (zalolib.LastMsgsBatch, error) {
-	chats, err := s.ListChats(ctx)
-	if err != nil {
-		return zalolib.LastMsgsBatch{}, err
-	}
-	chatIDs := make([]string, 0, maxLastMsgsThreads)
-	for _, chat := range chats {
-		if chat.Kind == ChatKindDM && len(chatIDs) < maxLastMsgsThreads {
-			chatIDs = append(chatIDs, chat.ID)
+	s.mu.RLock()
+	chatIDs := s.pollThreads
+	s.mu.RUnlock()
+	if chatIDs == nil {
+		if _, err := s.ListChats(ctx); err != nil {
+			return zalolib.LastMsgsBatch{}, err
 		}
 	}
 	s.mu.RLock()
+	chatIDs = s.pollThreads
 	host := firstOr(s.meta.ServiceMap.Conversation, "https://tt-convers-wpa.chat.zalo.me")
 	imei := s.meta.IMEI
 	selfID := s.account.UserID
@@ -554,4 +578,22 @@ func networkMessageID(chatID, messageID string) networkid.MessageID {
 		return networkid.MessageID(chatID + "/" + messageID)
 	}
 	return id
+}
+
+func (c *ZaloClient) indexLiveBatch(batch zalolib.LastMsgsBatch) {
+	state := c.live()
+	// Record every cliMsgId first so a reaction in the same batch resolves.
+	state.mu.Lock()
+	for _, msg := range batch.Messages {
+		if msg.MsgID != "" && msg.CliMsgID != "" && msg.Kind != zalolib.LiveKindReaction {
+			state.cliToMsg[msg.ConversationID+"\x00"+msg.CliMsgID] = msg.MsgID
+		}
+	}
+	state.mu.Unlock()
+
+	for _, m := range batch.Messages {
+		if !m.FromSelf {
+			c.rememberName(m.SenderUID, m.DisplayName)
+		}
+	}
 }

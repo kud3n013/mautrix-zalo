@@ -39,11 +39,9 @@ const (
 
 type liveDoFunc func(context.Context, netpolicy.Request) (netpolicy.Response, error)
 
-// liveSession is the smallest useful Zalo PC client: it bootstraps a cookie
-// into a full session, lists direct chats, sends text, and polls recent
-// messages. It deliberately does not implement groups, media, or the binary
-// sync-v2 worker until those wire contracts are needed by the bridge.
+// liveSession owns one authenticated Zalo PC session and its service map.
 type liveSession struct {
+	uploads      mediaCompletions
 	mu           sync.RWMutex
 	do           liveDoFunc
 	avatarDo     liveDoFunc
@@ -61,6 +59,7 @@ type liveSession struct {
 	imei         string
 	computerName string
 	pollState    longPollState
+	pollThreads  []string
 }
 
 type longPollQueue struct {
@@ -904,6 +903,17 @@ func (s *liveSession) ListChats(ctx context.Context) ([]RemoteChat, error) {
 		}
 		chats = append(chats, RemoteChat{ID: id, Title: name, Kind: kind, Members: members})
 	}
+	// Cache the seed list. Recent messages are account-wide, and refreshing
+	// all friends and their profiles before every poll can stall delivery.
+	ids := make([]string, 0, maxLastMsgsThreads)
+	for _, chat := range chats {
+		if chat.Kind == ChatKindDM && len(ids) < maxLastMsgsThreads {
+			ids = append(ids, chat.ID)
+		}
+	}
+	s.mu.Lock()
+	s.pollThreads = ids
+	s.mu.Unlock()
 	return chats, nil
 }
 
@@ -991,7 +1001,13 @@ func (s *liveSession) userAvatarURL(userID string) string {
 }
 
 func (s *liveSession) GetChat(ctx context.Context, chatID string) (RemoteChat, error) {
-	chats, err := s.ListChats(ctx)
+	var chats []RemoteChat
+	var err error
+	if zalolib.IsGroupConversationID(chatID) {
+		chats, err = s.ListGroups(ctx)
+	} else {
+		chats, err = s.ListChats(ctx)
+	}
 	if err != nil {
 		return RemoteChat{}, err
 	}
@@ -1038,15 +1054,31 @@ func (s *liveSession) GetUser(ctx context.Context, userID string) (RemoteUser, e
 }
 
 func (s *liveSession) SendText(ctx context.Context, chatID, text string) (RemoteMessage, error) {
+	return s.sendTextID(ctx, chatID, text, nextClientID())
+}
+
+func (s *liveSession) sendTextID(ctx context.Context, chatID, text, clientID string) (RemoteMessage, error) {
 	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(text) == "" {
 		return RemoteMessage{}, errors.New("zalo: chat id and text are required")
 	}
 	s.mu.RLock()
 	host := firstOr(s.meta.ServiceMap.Chat, transport.SMSStaleHost)
-	payload := map[string]any{"toid": chatID, "message": text, "clientId": uint64(time.Now().UnixMilli()), "imei": s.meta.IMEI}
+	path := "/api/message/sms"
+	payload := map[string]any{"toid": chatID, "message": text, "clientId": json.Number(clientID), "imei": s.meta.IMEI}
+	if zalolib.IsGroupConversationID(chatID) {
+		host = firstOr(s.meta.ServiceMap.Group, "")
+		if host == "" {
+			s.mu.RUnlock()
+			return RemoteMessage{}, errors.New("zalo: group service unavailable")
+		}
+		path = "/api/group/sendmsg"
+		delete(payload, "toid")
+		payload["grid"] = strings.TrimPrefix(chatID, "g")
+		payload["visibility"] = 0
+	}
 	self := s.account.UserID
 	s.mu.RUnlock()
-	response, err := s.encryptedRequest(ctx, "POST", host, "/api/message/sms", payload)
+	response, err := s.encryptedRequest(ctx, "POST", host, path, payload)
 	if err != nil {
 		return RemoteMessage{}, err
 	}
@@ -1054,11 +1086,11 @@ func (s *liveSession) SendText(ctx context.Context, chatID, text string) (Remote
 		return RemoteMessage{}, fmt.Errorf("zalo: send error %d: %s", code, responseMessage(response))
 	}
 	data := responseData(response)
-	id := firstString(data, "msgId", "globalMsgId", "cliMsgId", "id")
+	id := firstString(data, "msgId", "globalMsgId", "id")
 	if nested, ok := data["msg"].(map[string]any); ok && id == "" {
-		id = firstString(nested, "msgId", "globalMsgId", "cliMsgId", "id")
+		id = firstString(nested, "msgId", "globalMsgId", "id")
 	}
-	if id == "" {
+	if !validOpaqueID(id) || id == "0" || id == "-1" {
 		return RemoteMessage{}, errors.New("zalo: send response has no message id")
 	}
 	return RemoteMessage{ChatID: chatID, ID: id, SenderID: self, Text: text, TimestampUnixMillis: time.Now().UnixMilli()}, nil

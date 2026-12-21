@@ -4,6 +4,8 @@ package connector
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"maunium.net/go/mautrix/event"
@@ -42,32 +44,71 @@ func TestStickerImageURLUsesReferenceClientStaticURLs(t *testing.T) {
 // used: the stored href, a photo thumbnail, or the static sticker image.
 // Anything else is an explicit notice, never the bare word "Sticker".
 func TestConvertHistoryRowMediaFallbacks(t *testing.T) {
-	const missing = " was not bridged: Zalo sent no download link"
-	cases := []struct {
-		name string
-		row  historyRow
-		typ  event.MessageType
-		body string
+	for _, tc := range []struct {
+		name  string
+		row   historyRow
+		typ   event.MessageType
+		mime  string
+		fetch string
 	}{
-		{"sticker ids", historyRow{Kind: "sticker", MediaMissing: true, StickerCatID: 10293, StickerID: 46512}, event.MsgText,
-			"Sticker\nhttps://api.zaloapp.com/api/emoticon/sticker/webpc?eid=46512&size=130"},
-		{"default sticker", historyRow{Kind: "sticker", MediaMissing: true, StickerCatID: 0, StickerID: 3}, event.MsgText,
-			"Sticker\nhttps://stc-chat.zdn.vn/images/stickers/default/thumb/3.png"},
-		{"sticker no ids", historyRow{Kind: "sticker", MediaMissing: true}, event.MsgNotice, "Sticker was not bridged: Zalo sent no sticker id"},
-		{"photo thumb", historyRow{Kind: "photo", Text: "cat", MediaMissing: true, ThumbURL: "https://f.zdn.vn/t.jpg"}, event.MsgText, "📷 Photo: cat\nhttps://f.zdn.vn/t.jpg"},
-		{"photo http thumb", historyRow{Kind: "photo", MediaMissing: true, ThumbURL: "http://f.zdn.vn/t.jpg"}, event.MsgNotice, "📷 Photo" + missing},
-		{"photo foreign thumb", historyRow{Kind: "photo", MediaMissing: true, ThumbURL: "https://evil.example/t.jpg"}, event.MsgNotice, "📷 Photo" + missing},
-		{"photo lookalike thumb", historyRow{Kind: "photo", MediaMissing: true, ThumbURL: "https://zdn.vn.evil.example/t.jpg"}, event.MsgNotice, "📷 Photo" + missing},
-		{"video thumb is not the video", historyRow{Kind: "video", MediaMissing: true, ThumbURL: "https://f.zdn.vn/t.jpg"}, event.MsgNotice, "🎬 Video" + missing},
-		{"file", historyRow{Kind: "file", FileName: "a.pdf", MediaMissing: true}, event.MsgNotice, "📎 File: a.pdf" + missing},
-		{"voice old row", historyRow{Kind: "voice"}, event.MsgNotice, "🎤 Voice message" + missing},
-		{"photo href wins", historyRow{Kind: "photo", MediaURL: "https://f.zdn.vn/a.jpg", ThumbURL: "https://f.zdn.vn/t.jpg"}, event.MsgText, "📷 Photo\nhttps://f.zdn.vn/a.jpg"},
+		{"sticker ids", historyRow{Kind: "sticker", MediaMissing: true, StickerCatID: 10293, StickerID: 46512}, "", "image/webp", "https://api.zaloapp.com/api/emoticon/sticker/webpc?eid=46512&size=130"},
+		{"default sticker", historyRow{Kind: "sticker", MediaMissing: true, StickerID: 3}, "", "image/png", "https://stc-chat.zdn.vn/images/stickers/default/thumb/3.png"},
+		{"sticker no ids", historyRow{Kind: "sticker", MediaMissing: true}, event.MsgNotice, "", ""},
+		{"photo thumb", historyRow{Kind: "photo", Text: "cat", MediaMissing: true, ThumbURL: "https://f.zdn.vn/t.jpg"}, event.MsgImage, "image/jpeg", "https://f.zdn.vn/t.jpg"},
+		{"photo http thumb", historyRow{Kind: "photo", ThumbURL: "http://f.zdn.vn/t.jpg"}, event.MsgNotice, "", ""},
+		{"photo foreign thumb", historyRow{Kind: "photo", ThumbURL: "https://evil.example/t.jpg"}, event.MsgNotice, "", ""},
+		{"photo lookalike", historyRow{Kind: "photo", MediaURL: "https://zdn.vn.evil.example/t.jpg"}, event.MsgNotice, "", ""},
+		{"video thumb is not the video", historyRow{Kind: "video", ThumbURL: "https://f.zdn.vn/t.jpg"}, event.MsgNotice, "", ""},
+		{"file", historyRow{Kind: "file", FileName: "a.pdf", MediaURL: "https://f.zdn.vn/f?sig=abc"}, event.MsgFile, "application/pdf", "https://f.zdn.vn/f?sig=abc"},
+		{"voice old row", historyRow{Kind: "voice"}, event.MsgNotice, "", ""},
+		{"voice", historyRow{Kind: "voice", MediaURL: "https://f.zdn.vn/v"}, event.MsgAudio, "audio/mp4", "https://f.zdn.vn/v"},
+		{"audio file", historyRow{Kind: "file", FileName: "song.mp3", MediaURL: "https://f.zdn.vn/song"}, event.MsgAudio, "audio/mpeg", "https://f.zdn.vn/song"},
+		{"video", historyRow{Kind: "video", MediaURL: "https://f.zdn.vn/movie"}, event.MsgVideo, "video/mp4", "https://f.zdn.vn/movie"},
+		{"photo href wins", historyRow{Kind: "photo", MediaURL: "https://f.zdn.vn/a.jpg", ThumbURL: "https://f.zdn.vn/t.jpg"}, event.MsgImage, "image/jpeg", "https://f.zdn.vn/a.jpg"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := &fakeUploader{}
+			var fetched string
+			body := []byte("file")
+			if tc.row.Kind == "sticker" {
+				body = webpBytes
+			}
+			part := convertHistoryRow(context.Background(), up, "!r:example.org", tc.row, fakeFetch(body, tc.mime, nil, &fetched))
+			c := part.Content
+			if c.MsgType != tc.typ || strings.Contains(c.Body, "https:") || fetched != tc.fetch {
+				t.Fatalf("got %s %q fetched %q", c.MsgType, c.Body, fetched)
+			}
+			if tc.typ == event.MsgNotice {
+				if up.calls != 0 {
+					t.Fatal("uploaded missing media")
+				}
+				return
+			}
+			if up.calls != 1 || c.URL != "mxc://example.org/media" || (c.MSC3245Voice != nil) != (tc.row.Kind == "voice") ||
+				(part.Type == event.EventSticker) != (tc.row.Kind == "sticker") {
+				t.Fatalf("unexpected media: %+v", c)
+			}
+			if tc.row.Text != "" && c.Body != tc.row.Text {
+				t.Fatalf("lost caption %q", tc.row.Text)
+			}
+		})
 	}
-	for _, tc := range cases {
-		part := convertHistoryRow(tc.row)
-		if part.Content.MsgType != tc.typ || part.Content.Body != tc.body {
-			t.Errorf("%s: got %s %q, want %s %q", tc.name, part.Content.MsgType, part.Content.Body, tc.typ, tc.body)
+}
+
+func TestExpiredPhotoUsesOnlyItsTrustedThumbnail(t *testing.T) {
+	row := historyRow{Kind: "photo", MediaURL: "https://f.zdn.vn/full?sig=expired", ThumbURL: "https://f.zdn.vn/preview"}
+	up := &fakeUploader{}
+	var fetched []string
+	fetch := func(ctx context.Context, u string) ([]byte, string, error) {
+		fetched = append(fetched, u)
+		if u == row.MediaURL {
+			return nil, "", errors.New("expired")
 		}
+		return []byte("img"), "image/jpeg", nil
+	}
+	part := convertHistoryRow(context.Background(), up, "!r:example.org", row, fetch)
+	if len(fetched) != 2 || fetched[0] != row.MediaURL || fetched[1] != row.ThumbURL || up.calls != 1 || part.Content.MsgType != event.MsgImage {
+		t.Fatalf("unexpected result %+v %v", part, fetched)
 	}
 }
 

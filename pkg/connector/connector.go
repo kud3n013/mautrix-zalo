@@ -32,6 +32,7 @@ type ZaloConnector struct {
 	OpenSession SessionOpener
 	networkIcon id.ContentURIString
 	history     *historyStore
+	delivery    *deliveryStore
 }
 
 var (
@@ -67,9 +68,13 @@ func (z *ZaloConnector) Start(ctx context.Context) error {
 			return err
 		}
 		z.history = store
+		z.delivery, err = newDeliveryStore(ctx, z.Bridge.DB.Database)
+		if err != nil {
+			return err
+		}
 	}
 	if proc, ok := z.Bridge.Commands.(*commands.Processor); ok {
-		proc.AddHandlers(phoneSyncCommand)
+		proc.AddHandlers(phoneSyncCommand, historyRepairCommand)
 	}
 	if z.Bridge.Bot == nil {
 		return nil

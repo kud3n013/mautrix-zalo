@@ -1,6 +1,6 @@
 # Zalo PC protocol notes
 
-This bridge uses the Zalo PC HTTP contract, not the Electron shell's local files.
+The connector uses Zalo PC HTTP and WebSocket services.
 
 ## Evidence used
 
@@ -11,7 +11,7 @@ This bridge uses the Zalo PC HTTP contract, not the Electron shell's local files
 - Independent protocol reference: <https://github.com/ctdoteam1110/ctdozlite>
 - Additional endpoint index: <https://github.com/vnuh05/ReZalo>
 
-The requested `craft-anything` capability was not available in this environment. The confirmation was therefore done against the official Zalo PC package and the two public protocol implementations above. No session cookie or account credential was used during the study.
+The Android Craft Anything study and ADB device checks provide comparison data. Runtime traffic uses the PC session. The group directory and session bootstrap have also been checked against a live account.
 
 The current DMG's embedded configuration reports `apiVersion: 699` and `apiType: 30`; the connector uses those values. The package is version `26.12.10`.
 
@@ -42,19 +42,16 @@ The request uses Zalo's parameter-cipher v2:
 
 A successful response supplies `zpw_enk`, the numeric user id, display name, and a service map. `zpw_enk` is decoded into the AES key used for authenticated request payloads. The original `zpw_sek` remains both a cookie and an authentication header.
 
-## Supported HTTP operations
+## Chat and history transport
 
-The live session implements:
+`getfriends` and profile lookup populate direct contacts. The PC group directory uses `getlg/v4` followed by `getmg-v2` with zero versions for names. A group has a `g` prefix locally, and a bare `grid` on the wire. Direct texts use `sms` and group texts use `group/sendmsg`.
 
-- `getfriends` for direct-chat discovery
-- `sms` for direct text sends
-- `get-last-msgs` for recent direct-chat messages
-- a polling loop driven by `network.poll_interval_seconds`
+With `ZALO_CHAT_STREAM=1` the authenticated socket pulls advertised chat queues. A 533 missing-ID announcement triggers a 570 request. Each parsed page and its checkpoint commit together before fetching more. A rejected page leaves the previous checkpoint intact. HTTP `get-last-msgs` provides a baseline and periodic reconciliation. Read state from `get-last-seen` is best effort. Replay retention and cursor expiry behavior still need live outage tests.
 
-Authenticated API payloads are AES-encrypted and sent as the `params` query/form field. Requests include `zpw_ver`, `zpw_type`, the Zalo PC user agent, origin/referer headers, and `zpw_sek`.
+Sync V2 requires phone approval. Only completed transfers without warnings advance the per-chat incremental boundary. Unresolved senders and transfer limits are reported. Import and live messages share sender-scoped client/server ID aliases and media conversion. Ordinary bridgev2 backfill filters events inside an existing timeline. A missing mapping alone cannot prove a message was never delivered.
 
-The first poll establishes a baseline so old messages are not replayed. Later unseen messages are converted into Matrix events.
+## Attachments
 
-## Deliberate limits
+Outgoing files use 256000-byte chunks, file completion controls and a separate delivery request. Photos use the HD photo route. Voice and video keep their original bytes via the file route. The bridge checks sticker IDs against the catalog and image content before sending natively. Incoming stickers prefer verified animated assets and skip sprite sheets. Remaining fallbacks and test commands are listed in the README.
 
-The bridge does not claim support for binary websocket sync, groups, media, stickers, reactions, typing, presence, read receipts, calls, or end-to-end encrypted Zalo chats. Those require separate wire captures and are not inferred from the HTTP endpoints above.
+Keep the bridge database private. Pending work may include message bodies, signed attachment links and Matrix file metadata. Confirmed delivery clears queue payloads. The history table retains imported content.

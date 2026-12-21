@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: Apache-2.0
+package connector
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"go.mau.fi/mautrix-zalo/pkg/zalolib"
+	"go.mau.fi/util/dbutil"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/simplevent"
+)
+
+// Empty payloads are receipts, not pending work. Keep only the identity once
+// the framework has written a Matrix mapping, or for the first snapshot.
+type deliveryStore struct{ db *dbutil.Database }
+
+func newDeliveryStore(ctx context.Context, db *dbutil.Database) (*deliveryStore, error) {
+	for _, ddl := range []string{
+		"CREATE TABLE IF NOT EXISTS zalo_resume (login_id TEXT PRIMARY KEY, checkpoint TEXT NOT NULL DEFAULT '', initialized BOOLEAN NOT NULL DEFAULT false)",
+		"CREATE TABLE IF NOT EXISTS zalo_inbox (login_id TEXT NOT NULL, chat TEXT NOT NULL, mid TEXT NOT NULL, ts BIGINT NOT NULL, payload TEXT NOT NULL, retry BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(login_id,chat,mid))",
+		"CREATE INDEX IF NOT EXISTS zalo_pending ON zalo_inbox(login_id,retry,ts) WHERE payload<>''",
+		outboxSchema, aliasSchema,
+		"CREATE INDEX IF NOT EXISTS zalo_outbox_retry ON zalo_outbox(login_id,client_id) WHERE state IN ('queued','accepted')",
+	} {
+		if _, err := db.Exec(ctx, ddl); err != nil {
+			return nil, fmt.Errorf("initialize delivery store: %w", err)
+		}
+	}
+	var highest int64
+	if err := db.QueryRow(ctx, "SELECT COALESCE(MAX(client_id),0) FROM zalo_outbox").Scan(&highest); err != nil {
+		return nil, fmt.Errorf("restore client ID: %w", err)
+	}
+	for prev := lastClientID.Load(); highest > prev; prev = lastClientID.Load() {
+		if lastClientID.CompareAndSwap(prev, highest) {
+			break
+		}
+	}
+	return &deliveryStore{db}, nil
+}
+
+func (s *deliveryStore) resume(ctx context.Context, login string) (string, bool, error) {
+	var cursor string
+	var ready bool
+	err := s.db.QueryRow(ctx, "SELECT checkpoint,initialized FROM zalo_resume WHERE login_id=$1", login).Scan(&cursor, &ready)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return cursor, ready, err
+}
+
+// A nil cursor marks an HTTP snapshot. It may never change the stream position.
+// A failed write must leave both the old cursor and all pending rows intact.
+func (s *deliveryStore) save(ctx context.Context, login string, msgs []zalolib.LiveMessage, cursor *string) (bool, error) {
+	baseline := false
+	err := s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		if _, err := s.db.Exec(ctx, "INSERT INTO zalo_resume(login_id) VALUES($1) ON CONFLICT DO NOTHING", login); err != nil {
+			return err
+		}
+		if cursor == nil {
+			_, ready, err := s.resume(ctx, login)
+			if err != nil {
+				return err
+			}
+			baseline = !ready
+		}
+		for _, m := range msgs {
+			if !validOpaqueID(m.ConversationID) || !validOpaqueID(m.ID()) || (!m.FromSelf && !validOpaqueID(m.SenderUID)) {
+				return ErrInvalidID
+			}
+			if m.Kind != zalolib.LiveKindReaction {
+				mid, err := canonicalMessageID(ctx, s.db, login, m.ConversationID, m.SenderUID, m.CliMsgID, m.ID())
+				if err != nil {
+					return err
+				}
+				if mid != m.ID() {
+					m.MsgID = mid
+				}
+			}
+			payload := ""
+			if !baseline {
+				raw, err := json.Marshal(m)
+				if err != nil {
+					return err
+				}
+				payload = string(raw)
+			}
+			if _, err := s.db.Exec(ctx, "INSERT INTO zalo_inbox(login_id,chat,mid,ts,payload) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", login, m.ConversationID, m.ID(), m.TimestampMillis, payload); err != nil {
+				return err
+			}
+		}
+		if cursor != nil {
+			_, err := s.db.Exec(ctx, "UPDATE zalo_resume SET checkpoint=$2 WHERE login_id=$1", login, *cursor)
+			return err
+		}
+		_, err := s.db.Exec(ctx, "UPDATE zalo_resume SET initialized=true WHERE login_id=$1", login)
+		return err
+	})
+	return baseline, err
+}
+
+func (s *deliveryStore) due(ctx context.Context, login string, now int64) ([]zalolib.LiveMessage, error) {
+	rows, err := s.db.Query(ctx, "SELECT payload FROM zalo_inbox WHERE login_id=$1 AND payload<>'' AND retry<=$2 ORDER BY ts, length(mid), mid LIMIT 256", login, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []zalolib.LiveMessage
+	for rows.Next() {
+		var raw string
+		if err = rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var msg zalolib.LiveMessage
+		if err = json.Unmarshal([]byte(raw), &msg); err != nil {
+			return nil, err
+		}
+		out = append(out, msg)
+	}
+	return out, rows.Err()
+}
+
+func (s *deliveryStore) complete(ctx context.Context, login string, m zalolib.LiveMessage) error {
+	_, err := s.db.Exec(ctx, "UPDATE zalo_inbox SET payload='' WHERE login_id=$1 AND chat=$2 AND mid=$3", login, m.ConversationID, m.ID())
+	return err
+}
+
+func (c *ZaloClient) ingest(ctx context.Context, b zalolib.LastMsgsBatch, cursor *string, wake chan<- struct{}) (bool, error) {
+	s := c.connector.delivery
+	base, err := s.save(ctx, string(c.login.ID), b.Messages, cursor)
+	if err != nil {
+		return false, err
+	}
+	c.indexLiveBatch(b)
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+	// Receipts are transient state. Do not replay old read positions on login.
+	if !base {
+		c.queueReceipts(b.Receipts)
+	}
+	return base, nil
+}
+
+func (c *ZaloClient) queueReceipts(receipts []zalolib.ReceiptEntry) {
+	for _, r := range receipts {
+		for _, evt := range c.liveReceiptEvents(r, false) {
+			c.login.QueueRemoteEvent(evt)
+		}
+	}
+}
+
+func (c *ZaloClient) drainInbox(ctx context.Context) error {
+	s := c.connector.delivery
+	login := string(c.login.ID)
+	now := time.Now().Unix()
+	msgs, err := s.due(ctx, login, now)
+	if err != nil {
+		return err
+	}
+	c.indexLiveBatch(zalolib.LastMsgsBatch{Messages: msgs})
+	for _, m := range msgs {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Bound retries even when a portal can't be created or its queue is full.
+		res, err := s.db.Exec(ctx, "UPDATE zalo_inbox SET retry=$4 WHERE login_id=$1 AND chat=$2 AND mid=$3 AND retry<=$5 AND payload<>''", login, m.ConversationID, m.ID(), now+30, now)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			continue
+		}
+		if err = c.dispatchLive(ctx, m); err != nil {
+			c.login.Log.Warn().Str("wire_type", m.WireType).Msg("Zalo delivery deferred")
+		}
+	}
+	return nil
+}
+
+func (c *ZaloClient) dispatchLive(ctx context.Context, m zalolib.LiveMessage) error {
+	s := c.connector.delivery
+	login := string(c.login.ID)
+	if m.Kind == zalolib.LiveKindReaction && m.Reaction != nil {
+		events, err := c.liveReactionEvents(m)
+		if err != nil {
+			return err
+		}
+		for _, e := range events {
+			if r := c.login.QueueRemoteEvent(e); !r.Success || r.Ignored {
+				return errors.New("reaction rejected")
+			}
+		}
+		return s.complete(ctx, login, m)
+	}
+	evt, err := c.liveMessageEvent(m)
+	if err != nil {
+		return err
+	}
+	key := evt.GetPortalKey()
+	mid, err := MakeMessageID(key.ID, m.ID())
+	if err != nil {
+		return err
+	}
+	if m.FromSelf && m.CliMsgID != "" {
+		if matched, err := c.reconcileEcho(ctx, m); err != nil {
+			return err
+		} else if matched {
+			return s.complete(ctx, login, m)
+		}
+	}
+	mapped := func(ctx context.Context) (bool, error) {
+		part, err := c.login.Bridge.DB.Message.GetFirstPartByID(ctx, key.Receiver, mid)
+		return part != nil && part.MXID != "" && !part.HasFakeMXID() && part.Room == key, err
+	}
+	if done, err := mapped(ctx); err != nil {
+		return err
+	} else if done {
+		return s.complete(ctx, login, m)
+	}
+	msg := evt.(*simplevent.Message[*zalolib.LiveMessage])
+	msg.PostHandleFunc = func(ctx context.Context, _ *bridgev2.Portal) {
+		// QueueRemoteEvent can succeed before Matrix has accepted the event.
+		if ok, err := mapped(ctx); err == nil && ok {
+			_ = s.complete(ctx, login, m)
+		}
+	}
+	if r := c.login.QueueRemoteEvent(evt); !r.Success || r.Ignored {
+		return errors.New("message rejected")
+	}
+	return nil
+}
+
+func (c *ZaloClient) runDelivery(ctx context.Context, wake <-chan struct{}) {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	for {
+		if err := c.drainInbox(ctx); err != nil && ctx.Err() == nil {
+			c.login.Log.Warn().Msg("Zalo inbox processing failed")
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		case <-ticker.C:
+		}
+	}
+}
+
+func (c *ZaloClient) streamLoop(ctx context.Context, wake chan<- struct{}) {
+	for delay := time.Second; ctx.Err() == nil; delay = min(delay*2, time.Minute) {
+		cursor, ready, err := c.connector.delivery.resume(ctx, string(c.login.ID))
+		// On the first login, wait for the snapshot to commit before pulling
+		// a page that could otherwise duplicate its existing conversations.
+		// Reconnects resume immediately even if the snapshot API is down.
+		if err == nil && !ready {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+				continue
+			}
+		}
+		if err == nil {
+			err = c.runChatStream(ctx, cursor, func(ctx context.Context, b zalolib.LastMsgsBatch, next string) error {
+				_, err := c.ingest(ctx, b, &next, wake)
+				if err == nil {
+					c.login.Log.Debug().Int("messages", len(b.Messages)).Int("receipts", len(b.Receipts)).Msg("Zalo stream page saved")
+				}
+				return err
+			})
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		c.login.Log.Warn().Dur("delay", delay).Str("error_type", fmt.Sprintf("%T", err)).Msg("Zalo stream stopped, retrying")
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
+}

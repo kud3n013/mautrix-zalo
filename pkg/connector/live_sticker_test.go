@@ -110,3 +110,28 @@ func TestLiveStickerFailuresAreNotices(t *testing.T) {
 		})
 	}
 }
+
+func TestStickerPreservesIdentityAndDimensions(t *testing.T) {
+	for _, tc := range []struct {
+		header string
+		w, h   int
+	}{
+		{"VP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x81\x00\x00\x3f\x00\x00", 130, 64},
+		{"VP8L\x05\x00\x00\x00\x2f\x01\x80\x00\x00", 2, 3},
+		{"VP8 \x0a\x00\x00\x00\x00\x00\x00\x9d\x01\x2a\x20\x00\x60\x00", 32, 96},
+	} {
+		data := []byte("RIFF\x16\x00\x00\x00WEBP" + tc.header)
+		part := convertLiveSticker(context.Background(), &fakeUploader{}, "!r:example.org", liveSticker(7, 432), fakeFetch(data, "image/png", nil, nil))
+		info := part.Content.Info
+		if info == nil || info.Width != tc.w || info.Height != tc.h || info.MimeType != "image/webp" || info.BridgedSticker == nil || info.BridgedSticker.Network != "zalo" || info.BridgedSticker.ID != "7:432" {
+			t.Fatalf("bad info %+v", info)
+		}
+	}
+	for _, bad := range [][]byte{nil, []byte("<html>error</html>")} {
+		up := &fakeUploader{}
+		p := convertLiveSticker(context.Background(), up, "!r:example.org", liveSticker(0, 7), fakeFetch(bad, "image/webp", nil, nil))
+		if up.calls != 0 || p.Content.MsgType != event.MsgNotice {
+			t.Fatal("uploaded invalid sticker")
+		}
+	}
+}

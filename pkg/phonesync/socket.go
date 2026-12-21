@@ -125,12 +125,14 @@ type queueKey struct {
 // cookie, pulls the control queues the server lists, keeps the connection
 // alive with pings, and reconnects with capped backoff.
 type Socket struct {
-	dial    Dialer
-	urls    []string
-	query   string
-	headers map[string]string
-	log     zerolog.Logger
-	onEvent func(Event)
+	dial     Dialer
+	urls     []string
+	query    string
+	headers  map[string]string
+	log      zerolog.Logger
+	onEvent  func(Event)
+	chatUID  string
+	saveChat ChatSink
 
 	mu        sync.Mutex
 	conn      WSConn
@@ -174,7 +176,7 @@ func (s *Socket) Run(ctx context.Context) {
 		if authedFor >= healthyConnection {
 			backoff = initialBackoff
 		}
-		s.log.Debug().Err(err).Dur("connected_for", time.Since(start)).Dur("retry_in", backoff).Msg("Zalo control socket disconnected")
+		s.log.Debug().Err(stripQuery(err)).Dur("connected_for", time.Since(start)).Dur("retry_in", backoff).Msg("Zalo control socket disconnected")
 		// 3002 NOT_FOUND_WORKER means this shard does not host the session.
 		endpoint++
 		select {
@@ -291,7 +293,9 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 		return "req_" + strconv.Itoa(pullSeq)
 	}
 	for {
-		_, raw, err := conn.ReadMessage(connCtx)
+		readCtx, stopRead := context.WithTimeout(connCtx, 4*pingInterval)
+		_, raw, err := conn.ReadMessage(readCtx)
+		stopRead()
 		if err != nil {
 			if !authedAt.IsZero() {
 				return time.Since(authedAt), err
@@ -300,14 +304,24 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 		}
 		frame, err := zalolib.DecodeFrame(raw)
 		if err != nil {
+			if s.saveChat != nil {
+				return 0, err
+			}
 			continue
 		}
+		isChat := s.saveChat != nil && zalolib.RouteEvent(frame.Cmd) == zalolib.EventChat
 		var envelope map[string]any
 		if err := decodeJSON(frame.Payload, &envelope); err != nil || envelope == nil {
+			if isChat {
+				return 0, errors.New("invalid socket chat envelope")
+			}
 			continue
 		}
 		encrypt, _ := i64(envelope["encrypt"])
 		if frame.Cmd == CmdAuthen {
+			if !authedAt.IsZero() {
+				return 0, errors.New("unexpected second authentication frame")
+			}
 			if key := str(envelope["key"]); key != "" {
 				if cipherKey, err = base64.StdEncoding.DecodeString(key); err != nil {
 					return 0, fmt.Errorf("decode socket cipher key: %w", err)
@@ -321,7 +335,7 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 			if err := decodeJSON(plain, &auth); err != nil {
 				return 0, fmt.Errorf("decode auth frame: %w", err)
 			}
-			if code, _ := i64(auth["error_code"]); code != 0 {
+			if code, ok := i64(auth["error_code"]); !ok || code != 0 {
 				return 0, fmt.Errorf("socket auth rejected with error_code=%d", code)
 			}
 			authedAt = time.Now()
@@ -334,7 +348,7 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 			}
 			s.mu.Unlock()
 			s.log.Debug().Msg("Zalo control socket authenticated")
-			for _, q := range controlQueues(auth) {
+			for _, q := range socketQueues(auth, s.saveChat != nil) {
 				data := map[string]any{"first": true, "reqId": nextPullID(), "lastId": 1, "preIds": []any{}}
 				if cursor, ok := cursors[q]; ok {
 					data = map[string]any{"first": false, "reqId": data["reqId"], "lastId": cursor, "preIds": []any{}}
@@ -347,23 +361,49 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 		}
 		payload := envelope
 		if encrypt != 0 {
-			if d := str(envelope["data"]); d != "" {
-				if plain, err := decryptPayload(cipherKey, int(encrypt), d); err == nil {
-					var decoded map[string]any
-					if decodeJSON(plain, &decoded) == nil && decoded != nil {
-						payload = decoded
-					}
-				}
+			plain, err := decryptPayload(cipherKey, int(encrypt), str(envelope["data"]))
+			var decoded map[string]any
+			if err == nil && decodeJSON(plain, &decoded) == nil && decoded != nil {
+				payload = decoded
+			} else if isChat {
+				return 0, errors.New("cannot decode encrypted chat frame")
 			}
 		}
 		key := queueKey{frame.Cmd, frame.SubCmd}
-		if cursor := queueCursor(key, payload); cursor != nil {
+		if isChat {
+			if authedAt.IsZero() {
+				return 0, errors.New("chat frame before authentication")
+			}
+			payload, err = chatPayload(payload)
+			if err != nil {
+				return 0, err
+			}
+			if frame.Cmd == CmdHasMsg {
+				// ctdozlite socket.rs: 533 announces missing IDs; 570 retrieves them.
+				data := payload["data"].(map[string]any)
+				if data["queueId"] == nil || data["ids"] == nil {
+					return 0, errors.New("invalid missing-message announcement")
+				}
+				req := map[string]any{"queueId": data["queueId"], "ids": data["ids"], "lastId": "1", "reqId": nextPullID()}
+				if err := s.write(connCtx, conn, CmdGetMsg, 0, req); err != nil {
+					return 0, err
+				}
+				continue
+			}
+		}
+		cursor := queueCursor(key, payload)
+		if isChat {
+			if err := s.commitChat(connCtx, key, payload, cursor); err != nil {
+				return 0, err
+			}
+		}
+		if cursor != nil && (isChat || isControlCmd(frame.Cmd)) {
 			s.mu.Lock()
 			s.cursors[key] = cursor
 			s.mu.Unlock()
 		}
 		if data, ok := payload["data"].(map[string]any); ok {
-			if more, _ := i64(data["more"]); more == 1 && isControlCmd(frame.Cmd) {
+			if more, _ := i64(data["more"]); more == 1 && (isChat || isControlCmd(frame.Cmd)) {
 				lastID := first(data, "lastActionId")
 				var preIDs any = []any{}
 				if qs, ok := data["queueStatus"].(map[string]any); ok {
@@ -379,7 +419,9 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 				if lastID == nil {
 					lastID = 1
 				}
-				_ = s.write(connCtx, conn, frame.Cmd, frame.SubCmd, map[string]any{"first": false, "reqId": nextPullID(), "lastId": lastID, "preIds": preIDs})
+				if err := s.write(connCtx, conn, frame.Cmd, frame.SubCmd, map[string]any{"first": false, "reqId": nextPullID(), "lastId": lastID, "preIds": preIDs}); err != nil {
+					return 0, err
+				}
 			}
 		}
 		if frame.Cmd == CmdSyncRequest || frame.Cmd == CmdSyncAckDelete || frame.Cmd == CmdSyncWakeUp {
@@ -400,6 +442,10 @@ func isControlCmd(cmd uint16) bool {
 // queues are pulled. Chat queues are left alone: the bridge reads chats over
 // HTTP and pulling them here could consume offline-message state.
 func controlQueues(auth map[string]any) []queueKey {
+	return socketQueues(auth, false)
+}
+
+func socketQueues(auth map[string]any, chat bool) []queueKey {
 	data, _ := auth["data"].(map[string]any)
 	if data == nil {
 		return nil
@@ -414,10 +460,16 @@ func controlQueues(auth map[string]any) []queueKey {
 				continue
 			}
 			cmd, ok := i64(m["cmd"])
-			if !ok || cmd <= 0 || cmd > 0xffff || !isControlCmd(uint16(cmd)) {
+			if !ok || cmd <= 0 || cmd > 0xffff {
 				continue
 			}
-			sub, _ := i64(m["subCmd"])
+			if !isControlCmd(uint16(cmd)) && (!chat || zalolib.RouteEvent(uint16(cmd)) != zalolib.EventChat) {
+				continue
+			}
+			sub, ok := i64(m["subCmd"])
+			if (m["subCmd"] != nil && !ok) || sub < 0 || sub > 255 {
+				continue
+			}
 			k := queueKey{uint16(cmd), uint8(sub)}
 			if !seen[k] {
 				seen[k] = true
@@ -428,6 +480,17 @@ func controlQueues(auth map[string]any) []queueKey {
 	return out
 }
 
+func validQueueID(v any) bool {
+	switch v := v.(type) {
+	case json.Number:
+		n, err := strconv.ParseUint(v.String(), 10, 64)
+		return err == nil && n > 1
+	case string:
+		return v != "" && v != "0" && v != "1"
+	}
+	return false
+}
+
 // queueCursor extracts the newest queue position so reconnects do not replay
 // old controls from lastId 1.
 func queueCursor(k queueKey, payload map[string]any) any {
@@ -435,21 +498,11 @@ func queueCursor(k queueKey, payload map[string]any) any {
 	if data == nil {
 		return nil
 	}
-	valid := func(v any) bool {
-		switch v := v.(type) {
-		case json.Number:
-			n, err := strconv.ParseUint(v.String(), 10, 64)
-			return err == nil && n > 1
-		case string:
-			return v != "" && v != "0" && v != "1"
-		}
-		return false
-	}
-	if v := data["lastActionId"]; valid(v) {
+	if v := data["lastActionId"]; validQueueID(v) {
 		return v
 	}
 	if qs, ok := data["queueStatus"].(map[string]any); ok {
-		if st, ok := qs[fmt.Sprintf("%d_%d", k.cmd, k.sub)].(map[string]any); ok && valid(st["lastId"]) {
+		if st, ok := qs[fmt.Sprintf("%d_%d", k.cmd, k.sub)].(map[string]any); ok && validQueueID(st["lastId"]) {
 			return st["lastId"]
 		}
 	}

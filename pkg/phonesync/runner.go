@@ -137,9 +137,12 @@ type Options struct {
 	DeviceName string
 	Identity   *KeyPair
 	TempKey    string
-	// Since returns the newest already-stored timestamp (ms) for a
+	// OnlyThread restricts the message request and its response to a single
+	// resolved conversation. Discovery still requires the phone's chat index.
+	OnlyThread string
+	// Since returns the newest completed transfer timestamp (ms) for a
 	// conversation (SyncedMessage.ThreadID, so "g"-prefixed for groups) so
-	// only newer messages are requested. Nil or 0 means full history.
+	// messages at and after that timestamp are requested. Nil or 0 means full history.
 	// Group and 1:1 partitions are both requested.
 	Since func(threadID string) int64
 	// FirstResponseTimeout bounds the wait for the phone's first reaction.
@@ -386,12 +389,16 @@ func (ru *run) execute(ctx context.Context) (*Result, error) {
 			break
 		}
 		if minTS >= to {
-			minTS = to - 1
+			ru.result.Warnings = append(ru.result.Warnings, "conversation page timestamp did not advance, some chats may be missing")
+			break
 		}
 		if minTS <= 0 {
 			break
 		}
 		to = minTS
+		if page+1 == maxConvDiscoveryPages {
+			ru.result.Warnings = append(ru.result.Warnings, "phone discovery reached its page limit")
+		}
 	}
 	targets := ru.resolveTargets(ctx, convs)
 	ru.result.Conversations = len(targets)
@@ -405,10 +412,11 @@ func (ru *run) execute(ctx context.Context) (*Result, error) {
 		from := int64(0)
 		if ru.opts.Since != nil {
 			if since := ru.opts.Since(t.threadID); since > 0 {
-				if t.lastTS > 0 && since >= t.lastTS {
+				if t.lastTS > 0 && since > t.lastTS {
 					continue
 				}
-				from = since + 1
+				// Include the boundary millisecond. Another message can share it.
+				from = since
 			}
 		}
 		queries = append(queries, query{Partition: t.partition, From: from, To: MaxTimestamp, Limit: fullMessageLimit})
@@ -585,7 +593,7 @@ func (ru *run) resolveTargets(ctx context.Context, convs []Conversation) []targe
 			continue
 		}
 		key := ConversationID(localID, group)
-		if seen[key] {
+		if (ru.opts.OnlyThread != "" && key != ru.opts.OnlyThread) || seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -606,6 +614,7 @@ type query struct {
 }
 
 type sessionOutput struct {
+	counts   map[string]int
 	convs    []Conversation
 	messages int
 }
@@ -765,7 +774,24 @@ func (ru *run) session(ctx context.Context, reqType string, priority int, querie
 		if err != nil {
 			return fmt.Errorf("decode messages: %w", err)
 		}
+		for _, p := range chunk.Partitions {
+			if out.counts == nil {
+				out.counts = make(map[string]int)
+			}
+			before := out.counts[p.ID]
+			out.counts[p.ID] += len(p.Messages)
+			if before < fullMessageLimit && out.counts[p.ID] >= fullMessageLimit {
+				ru.result.Warnings = append(ru.result.Warnings, "a chat reached the phone transfer limit")
+			}
+		}
 		msgs := ru.normalize(ctx, chunk)
+		if ru.opts.OnlyThread != "" {
+			for _, m := range msgs {
+				if m.ThreadID != ru.opts.OnlyThread {
+					return errors.New("phone returned a message outside the requested conversation")
+				}
+			}
+		}
 		if len(msgs) > 0 && ru.opts.OnMessages != nil {
 			if err := ru.opts.OnMessages(ctx, msgs); err != nil {
 				return err
@@ -809,6 +835,10 @@ func (ru *run) session(ctx context.Context, reqType string, priority int, querie
 			if total >= 0 || (usable && waitErr == ErrBatchTimeout) {
 				// The phone skips empty batch indices; finish after a quiet window.
 				if usable || out.messages > 0 || len(out.convs) > 0 {
+					if len(pending) > 0 {
+						return out, ErrBatchTimeout
+					}
+					ru.result.Warnings = append(ru.result.Warnings, "phone transfer ended without a complete set of batch indices")
 					disposeReason = DisposeSuccess
 					return out, nil
 				}

@@ -42,7 +42,7 @@ func newSocketRunner(session phoneSyncSession, params phoneSyncParams, log zerol
 
 // runChatStream is called only when the pilot is enabled. Keep the runner
 // around between transfers so it can retain the transfer_after_login key.
-func (c *ZaloClient) runChatStream(ctx context.Context, cursor string, save func(context.Context, zalolib.LastMsgsBatch, string) error) error {
+func (c *ZaloClient) runChatStream(ctx context.Context, cursor string, gate *recoveryGate, save func(context.Context, zalolib.LastMsgsBatch, string) error) error {
 	session, ok := c.session.(phoneSyncSession)
 	if !ok {
 		return errors.New("zalo: session does not support chat streaming")
@@ -52,6 +52,7 @@ func (c *ZaloClient) runChatStream(ctx context.Context, cursor string, save func
 		return errors.New("zalo: chat stream requires a complete session")
 	}
 	runner := newSocketRunner(session, params, c.login.Log)
+	runner.Socket.OnChatRecovery = gate.set
 	if err := runner.Socket.EnableChat(params.UIN, cursor, save); err != nil {
 		return err
 	}

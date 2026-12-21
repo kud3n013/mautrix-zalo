@@ -207,3 +207,31 @@ func TestChatStreamGroupSafety(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryWaitsForFinalCommittedPages(t *testing.T) {
+	conn := &scriptedSocket{}
+	conn.feed(t, CmdAuthen, 0, authFrame())
+	conn.feed(t, 510, 1, json.RawMessage(`{"data":{"msgs":[],"more":1,"lastActionId":98}}`))
+	for range 2 {
+		conn.feed(t, CmdHasMsg, 0, json.RawMessage(`{"data":{"queueId":"510_1","ids":["103"]}}`))
+	}
+	conn.feed(t, 510, 1, json.RawMessage(`{"data":{"msgs":[],"lastActionId":99}}`))
+	for range 2 {
+		conn.feed(t, CmdGetMsg, 0, json.RawMessage(`{"data":{"msgs":[]}}`))
+	}
+	s := NewSocket(conn.dial, nil, "", nil, zerolog.Nop(), nil)
+	var steps []string
+	s.OnChatRecovery = func(active bool) { steps = append(steps, fmt.Sprint(active)) }
+	if err := s.EnableChat("35", "", func(context.Context, zalolib.LastMsgsBatch, string) error {
+		steps = append(steps, "commit")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.runOnce(t.Context(), 0); !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(steps); got != "[true commit commit commit commit false true]" {
+		t.Fatal(got)
+	}
+}

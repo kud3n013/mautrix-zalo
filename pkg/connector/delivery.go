@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"go.mau.fi/mautrix-zalo/pkg/zalolib"
@@ -155,7 +156,35 @@ func (c *ZaloClient) queueReceipts(receipts []zalolib.ReceiptEntry) {
 	}
 }
 
-func (c *ZaloClient) drainInbox(ctx context.Context) error {
+// Keep the initial snapshot and the replayed stream pages in the durable
+// inbox until they can be sorted together. Cap the wait so a broken stream
+// cannot indefinitely block snapshot delivery. Repeated dials do not reset it.
+type recoveryGate struct {
+	until atomic.Pointer[time.Time]
+	wake  chan<- struct{}
+}
+
+func (g *recoveryGate) set(active bool) {
+	if active {
+		deadline := time.Now().Add(15 * time.Second)
+		g.until.CompareAndSwap(nil, &deadline)
+	} else if g.until.Swap(nil) != nil {
+		select {
+		case g.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (g *recoveryGate) waiting() bool {
+	until := g.until.Load()
+	return until != nil && time.Now().Before(*until)
+}
+
+func (c *ZaloClient) drainInbox(ctx context.Context, gate *recoveryGate) error {
+	if gate.waiting() {
+		return nil
+	}
 	s := c.connector.delivery
 	login := string(c.login.ID)
 	now := time.Now().Unix()
@@ -167,6 +196,9 @@ func (c *ZaloClient) drainInbox(ctx context.Context) error {
 	for _, m := range msgs {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if gate.waiting() {
+			return nil
 		}
 		// Bound retries even when a portal can't be created or its queue is full.
 		res, err := s.db.Exec(ctx, "UPDATE zalo_inbox SET retry=$4 WHERE login_id=$1 AND chat=$2 AND mid=$3 AND retry<=$5 AND payload<>''", login, m.ConversationID, m.ID(), now+30, now)
@@ -236,11 +268,11 @@ func (c *ZaloClient) dispatchLive(ctx context.Context, m zalolib.LiveMessage) er
 	return nil
 }
 
-func (c *ZaloClient) runDelivery(ctx context.Context, wake <-chan struct{}) {
+func (c *ZaloClient) runDelivery(ctx context.Context, wake <-chan struct{}, gate *recoveryGate) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
-		if err := c.drainInbox(ctx); err != nil && ctx.Err() == nil {
+		if err := c.drainInbox(ctx, gate); err != nil && ctx.Err() == nil {
 			c.login.Log.Warn().Msg("Zalo inbox processing failed")
 		}
 		select {
@@ -252,7 +284,7 @@ func (c *ZaloClient) runDelivery(ctx context.Context, wake <-chan struct{}) {
 	}
 }
 
-func (c *ZaloClient) streamLoop(ctx context.Context, wake chan<- struct{}) {
+func (c *ZaloClient) streamLoop(ctx context.Context, wake chan<- struct{}, gate *recoveryGate) {
 	for delay := time.Second; ctx.Err() == nil; delay = min(delay*2, time.Minute) {
 		cursor, ready, err := c.connector.delivery.resume(ctx, string(c.login.ID))
 		// On the first login, wait for the snapshot to commit before pulling
@@ -267,7 +299,7 @@ func (c *ZaloClient) streamLoop(ctx context.Context, wake chan<- struct{}) {
 			}
 		}
 		if err == nil {
-			err = c.runChatStream(ctx, cursor, func(ctx context.Context, b zalolib.LastMsgsBatch, next string) error {
+			err = c.runChatStream(ctx, cursor, gate, func(ctx context.Context, b zalolib.LastMsgsBatch, next string) error {
 				_, err := c.ingest(ctx, b, &next, wake)
 				if err == nil {
 					c.login.Log.Debug().Int("messages", len(b.Messages)).Int("receipts", len(b.Receipts)).Msg("Zalo stream page saved")

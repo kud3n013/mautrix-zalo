@@ -106,11 +106,13 @@ func (c *ZaloClient) startPoller() {
 	c.baselineReady = false
 	c.pollMu.Unlock()
 	if c.connector != nil && c.connector.delivery != nil {
-		go c.runDelivery(ctx, wake)
+		gate := &recoveryGate{wake: wake}
 		go c.runOutbox(ctx)
 		if os.Getenv("ZALO_CHAT_STREAM") == "1" {
-			go c.streamLoop(ctx, wake)
+			gate.set(true)
+			go c.streamLoop(ctx, wake, gate)
 		}
+		go c.runDelivery(ctx, wake, gate)
 	}
 	interval := 30 * time.Second
 	if c.connector != nil && c.connector.Config.PollIntervalSeconds >= 5 {

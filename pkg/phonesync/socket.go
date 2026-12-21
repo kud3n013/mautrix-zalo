@@ -134,6 +134,11 @@ type Socket struct {
 	chatUID  string
 	saveChat ChatSink
 
+	// OnChatRecovery runs synchronously on the socket loop. Set it before Run.
+	// A true value means pages may still contain older messages. The false
+	// transition follows a successful commit of the final pending chat page.
+	OnChatRecovery func(bool)
+
 	mu        sync.Mutex
 	conn      WSConn
 	connID    uint64
@@ -236,6 +241,20 @@ func (s *Socket) buildURL(endpoint int) string {
 }
 
 func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, error) {
+	pending := make(map[queueKey]bool)
+	missing := 0
+	recovering := true
+	report := func(active bool) {
+		if s.OnChatRecovery != nil && s.saveChat != nil {
+			s.OnChatRecovery(active)
+			if !active {
+				s.log.Debug().Msg("Zalo chat recovery pages committed")
+			}
+		}
+		recovering = active
+	}
+	report(true)
+	defer report(true)
 	connCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	conn, err := s.dial(connCtx, s.buildURL(endpoint), s.headers)
@@ -348,7 +367,16 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 			}
 			s.mu.Unlock()
 			s.log.Debug().Msg("Zalo control socket authenticated")
-			for _, q := range socketQueues(auth, s.saveChat != nil) {
+			queues := socketQueues(auth, s.saveChat != nil)
+			for _, q := range queues {
+				if zalolib.RouteEvent(q.cmd) == zalolib.EventChat {
+					pending[q] = true
+				}
+			}
+			if len(pending) == 0 {
+				report(false)
+			}
+			for _, q := range queues {
 				data := map[string]any{"first": true, "reqId": nextPullID(), "lastId": 1, "preIds": []any{}}
 				if cursor, ok := cursors[q]; ok {
 					data = map[string]any{"first": false, "reqId": data["reqId"], "lastId": cursor, "preIds": []any{}}
@@ -384,6 +412,10 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 				if data["queueId"] == nil || data["ids"] == nil {
 					return 0, errors.New("invalid missing-message announcement")
 				}
+				missing++
+				if !recovering {
+					report(true)
+				}
 				req := map[string]any{"queueId": data["queueId"], "ids": data["ids"], "lastId": "1", "reqId": nextPullID()}
 				if err := s.write(connCtx, conn, CmdGetMsg, 0, req); err != nil {
 					return 0, err
@@ -393,8 +425,25 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 		}
 		cursor := queueCursor(key, payload)
 		if isChat {
+			data, _ := payload["data"].(map[string]any)
+			more, _ := i64(data["more"])
+			if more == 1 {
+				pending[key] = true
+				if !recovering {
+					report(true)
+				}
+			}
 			if err := s.commitChat(connCtx, key, payload, cursor); err != nil {
 				return 0, err
+			}
+			if more != 1 {
+				delete(pending, key)
+				if frame.Cmd == CmdGetMsg && missing > 0 {
+					missing--
+				}
+			}
+			if recovering && missing == 0 && len(pending) == 0 {
+				report(false)
 			}
 		}
 		if cursor != nil && (isChat || isControlCmd(frame.Cmd)) {

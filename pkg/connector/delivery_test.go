@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"go.mau.fi/mautrix-zalo/pkg/netpolicy"
 	"go.mau.fi/mautrix-zalo/pkg/zalolib"
@@ -356,5 +357,44 @@ func TestDownloadRetriesOnlyTransientFailures(t *testing.T) {
 		if err != nil || calls != tc.expected {
 			t.Fatal(err, calls)
 		}
+	}
+}
+
+func TestReconnectOrdersSnapshotAndReplayTogether(t *testing.T) {
+	ctx := t.Context()
+	s := testDelivery(t, ":memory:")
+	if _, err := s.save(ctx, "a", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	wake := make(chan struct{}, 1)
+	g := &recoveryGate{wake: wake}
+	g.set(true)
+	m := zalolib.LiveMessage{ConversationID: "g1", SenderUID: "2", MsgID: "later", TimestampMillis: 52916, Kind: zalolib.LiveKindText}
+	if _, err := s.save(ctx, "a", []zalolib.LiveMessage{m}, nil); err != nil {
+		t.Fatal(err)
+	}
+	client := &ZaloClient{connector: &ZaloConnector{delivery: s}, login: &bridgev2.UserLogin{UserLogin: &database.UserLogin{ID: "a"}}}
+	if err := client.drainInbox(ctx, g); err != nil {
+		t.Fatal(err)
+	}
+	m.MsgID = "earlier"
+	m.TimestampMillis = 40049
+	cursor := "page"
+	if _, err := s.save(ctx, "a", []zalolib.LiveMessage{m}, &cursor); err != nil {
+		t.Fatal(err)
+	}
+	g.set(false)
+	if len(wake) != 1 || g.waiting() {
+		t.Fatal("delivery did not resume")
+	}
+	rows, err := s.due(ctx, "a", 0)
+	if err != nil || len(rows) != 2 || rows[0].ID() != "earlier" || rows[1].ID() != "later" {
+		t.Fatal("snapshot overtook replay", err)
+	}
+	expired := time.Now().Add(-time.Second)
+	g.until.Store(&expired)
+	g.set(true)
+	if g.waiting() {
+		t.Fatal("repeated connection attempts blocked snapshot fallback")
 	}
 }

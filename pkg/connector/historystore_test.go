@@ -462,3 +462,47 @@ func TestPhoneCatchupPagesAcrossEqualTimestamps(t *testing.T) {
 		t.Fatal("resync behind anchor")
 	}
 }
+
+func TestRecoverUnsupportedHistory(t *testing.T) {
+	_, h, _ := newTestHistoryClient(t)
+	ctx := context.Background()
+	old := phonesync.SyncedMessage{ThreadID: "g1", MsgID: "123", Timestamp: 1000, SenderID: "7", MsgType: 26, Kind: "unsupported", Text: "empty message type 26"}
+	for _, login := range []string{"1", "2"} {
+		if n, err := h.Insert(ctx, login, []phonesync.SyncedMessage{old}); n != 1 || err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	fixed := old
+	fixed.Kind, fixed.Text = "system", "Voted in poll: Lunch?"
+	changed := map[string]bool{}
+	replay := func(m phonesync.SyncedMessage) {
+		t.Helper()
+		if n, err := h.insertBatch(ctx, "1", []phonesync.SyncedMessage{m}, changed); err != nil || n != 0 || len(changed) != 0 {
+			t.Fatal(n, changed, err)
+		}
+	}
+	for _, edit := range []func(*phonesync.SyncedMessage){
+		func(m *phonesync.SyncedMessage) { m.SenderID = "8" },
+		func(m *phonesync.SyncedMessage) { m.Timestamp++ },
+		func(m *phonesync.SyncedMessage) { m.FromSelf = true },
+		func(m *phonesync.SyncedMessage) { m.MsgType = 24 },
+		func(m *phonesync.SyncedMessage) { m.Text = "" },
+	} {
+		m := fixed
+		m.Text = "unexpected"
+		edit(&m)
+		replay(m)
+	}
+	replay(fixed)
+	replay(fixed)
+	replay(old)
+	edited := fixed
+	edited.Text = "changed"
+	replay(edited)
+	for login, want := range map[string]phonesync.SyncedMessage{"1": fixed, "2": old} {
+		rows, err := h.Newer(ctx, login, old.ThreadID, 0, 10)
+		if err != nil || len(rows) != 1 || rows[0].Text != want.Text || rows[0].Kind != want.Kind {
+			t.Fatal(rows, err)
+		}
+	}
+}

@@ -1172,7 +1172,10 @@ func (ru *run) normalizeMessage(m Message, localID string, group bool) (SyncedMe
 	case 18:
 		out.Kind, out.Text, out.MediaURL = "location", caption, att.Href
 	case 26:
-		out.Kind, out.Text = "poll", caption
+		out.Kind, out.Text = pollActivity(att)
+		if out.Text == "" {
+			out.Kind, out.Text = "poll", caption
+		}
 	case 20:
 		out.Kind, out.Text = "system", m.Content
 		if out.Text == "" {
@@ -1180,6 +1183,22 @@ func (ru *run) normalizeMessage(m Message, localID string, group bool) (SyncedMe
 		}
 	case 15, 21, 24, 53:
 		out.Kind, out.Text, out.MediaURL = "link", caption, att.Href
+		if (m.MsgType == 24 || m.MsgType == 53) && caption == "" && att.Href == "" {
+			text := previewText(m.Content)
+			if text == "" {
+				text = cardText(att)
+			}
+			if text != "" {
+				out.Kind, out.Text = "system", text
+			}
+		}
+	case 29, 32, 35:
+		// Sync2 has no known semantic mapping for these codes. Prefer
+		// explicit display fields without interpreting opaque parameters.
+		out.Kind, out.Text = "system", previewText(att.Title, att.Description)
+		if out.Text == "" {
+			out.Kind, out.Text = "unsupported", fmt.Sprintf("message type %d", m.MsgType)
+		}
 	default:
 		out.Kind, out.Text = "unsupported", fmt.Sprintf("message type %d", m.MsgType)
 	}

@@ -144,6 +144,9 @@ func (h *historyStore) insertBatch(ctx context.Context, loginID string, msgs []p
 				}
 				continue
 			}
+			if _, err := h.upgradeUnsupported(ctx, loginID, m); err != nil {
+				return err
+			}
 			if err := h.refreshAttachment(ctx, loginID, m); err != nil {
 				return err
 			}
@@ -157,6 +160,32 @@ func (h *historyStore) insertBatch(ctx context.Context, loginID string, msgs []p
 		changed[chat] = true
 	}
 	return added, nil
+}
+
+// Repair only the original placeholder. A duplicate must never overwrite
+// rendered content or count as a new event for the backfill queue.
+func (h *historyStore) upgradeUnsupported(ctx context.Context, loginID string, m phonesync.SyncedMessage) (bool, error) {
+	if m.Text == "" || (m.Kind != "poll" && m.Kind != "system") {
+		return false, nil
+	}
+	var placeholder string
+	switch m.MsgType {
+	case 26, 24, 53:
+		placeholder = fmt.Sprintf("empty message type %d", m.MsgType)
+	case 29, 32, 35:
+		placeholder = fmt.Sprintf("message type %d", m.MsgType)
+	default:
+		return false, nil
+	}
+	res, err := h.db.Exec(ctx, `UPDATE zalo_phone_history SET kind=$1, text=$2
+		WHERE login_id=$3 AND chat_id=$4 AND msg_id=$5 AND sender_id=$6
+		AND from_self=$7 AND ts=$8 AND kind='unsupported' AND text=$9`,
+		m.Kind, m.Text, loginID, m.ThreadID, m.MsgID, m.SenderID, m.FromSelf, m.Timestamp, placeholder)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // Do not downgrade known metadata or reassign a message to another sender.

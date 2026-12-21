@@ -14,7 +14,7 @@ import (
 func (c *ZaloClient) mediaFetch(cat, sid int64) mediaFetcher {
 	fallback := liveMediaFetch
 	session, ok := c.session.(*liveSession)
-	if !ok || sid <= 0 || cat < 0 || cat == 0 && sid <= 30 {
+	if !ok || sid <= 0 || cat < 0 {
 		return fallback
 	}
 	static, ok := stickerImageURL(cat, sid)
@@ -25,9 +25,26 @@ func (c *ZaloClient) mediaFetch(cat, sid int64) mediaFetcher {
 		if raw != static {
 			return fallback(ctx, raw)
 		}
-		detailCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		detailCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
+		if cat == 0 && sid <= 30 {
+			link := fmt.Sprintf("https://stc-chat.zdn.vn/images/stickers/default/%d.gif", sid)
+			if data, _, err := fallback(detailCtx, link); err == nil && sniffImageMIME(data) == "image/gif" {
+				return data, "image/gif", nil
+			}
+			return fallback(ctx, raw)
+		}
 		d := session.stickerCatalog(detailCtx, cat, sid)
+		frames := number(d["totalFrames"])
+		if frames > 1 || number(d["ext"]) == 2 {
+			if link := spriteURL(d); link != "" && link != raw {
+				if data, _, err := fallback(detailCtx, link); err == nil {
+					if animated := animatedSticker(detailCtx, data, frames, number(d["duration"])); animated != nil {
+						return animated, sniffImageMIME(animated), nil
+					}
+				}
+			}
+		}
 		for _, field := range []string{"stickerGifUrl", "stickerWebpUrl", "stickerUrl"} {
 			link := firstString(d, field)
 			if !trustedZaloHTTPS(link) || link == firstString(d, "stickerSpriteUrl") || link == raw || detailCtx.Err() != nil {

@@ -257,6 +257,15 @@ func TestZaloFileCDNIsAnonymousAndDownloadOnly(t *testing.T) {
 		ok                  bool
 	}{
 		{"GET", "https://f.dlfl.vn/doc", "", true},
+		{"GET", "https://video-stal-25.mdchat.me/clip", "", true},
+		{"GET", "https://video-stal-25-te-can-ovh-1.mdchat.me/clip", "", true},
+		{"GET", "https://video-stal-25-.mdchat.me/clip", "", false},
+		{"GET", "https://video-stal-25.mdchat.me/clip", "Cookie", false},
+		{"POST", "https://video-stal-25.mdchat.me/clip", "", false},
+		{"GET", "https://video-stal-25.mdchat.me.invalid/clip", "", false},
+		{"GET", "https://video-stal-25.other.mdchat.me/clip", "", false},
+		{"GET", "https://video-stal-.mdchat.me/clip", "", false},
+		{"GET", "https://other.mdchat.me/clip", "", false},
 		{"GET", "https://f.flchat.vn/doc", "", true},
 		{"GET", "https://f.flchat.vn/doc", "Cookie", false},
 		{"GET", "https://f.flchat.vn.invalid/doc", "", false},
@@ -299,6 +308,11 @@ func TestGroupFileRedirects(t *testing.T) {
 			}
 		}
 		via = append(via, r)
+	}
+	edge, _ := http.NewRequest(http.MethodGet, "https://video-stal-25.mdchat.me/sample", nil)
+	edge.Header.Set("Referer", "https://files.dlmd.me/private")
+	if err := client.CheckRedirect(edge, via); err != nil || edge.Header.Get("Referer") != "" {
+		t.Fatal("blocked anonymous video redirect or leaked referer", err)
 	}
 	for _, raw := range []string{"http://f.dlmd.me/test", "https://f.dlmd.me.example.org/test", "https://f.dlmd.me:8080/test"} {
 		r, _ := http.NewRequest(http.MethodGet, raw, nil)

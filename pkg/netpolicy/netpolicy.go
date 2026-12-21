@@ -10,7 +10,8 @@
 //     what httptest and the package tests use.
 //   - AllowZalo permits HTTPS and WSS on port 443 to official Zalo-owned domains
 //     (zalo.me, zaloapp.com, zdn.vn, zadn.vn), dialed over IPv4.
-//   - AllowZaloFiles permits anonymous HTTPS downloads on dlfl.vn, flchat.vn and dlmd.me.
+//   - AllowZaloFiles permits anonymous HTTPS downloads on dlfl.vn, flchat.vn, dlmd.me
+//     and numbered video-stal hosts on mdchat.me.
 //
 // Other names, metadata addresses, proxies, URL userinfo, and other schemes
 // are rejected before any dial. There is no general "allow the public
@@ -25,6 +26,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -149,8 +151,8 @@ func (p Policy) Client() *http.Client {
 		Transport: policyTransport{p: p, base: base},
 		Timeout:   p.timeout(),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			// Group files can redirect from dlfl.vn through flchat.vn to
-			// dlmd.me. Each hop must still pass the anonymous download policy.
+			// Group files and videos can redirect through multiple CDN hosts.
+			// Each hop must still pass the anonymous download policy.
 			limit := 2
 			if p.AllowZaloFiles && IsZaloFileHost(req.URL.Hostname()) {
 				limit = 4
@@ -227,10 +229,17 @@ func (p Policy) checkRequest(r *http.Request) error {
 	return fmt.Errorf("%w: %s", ErrDisabled, host)
 }
 
+// Group videos redirect to a numbered host and sometimes a second
+// regional edge, e.g. video-stal-25-te-can-ovh-1.mdchat.me.
+var videoEdge = regexp.MustCompile(`^video-stal-[0-9]+(-[a-z0-9]+)*[.]mdchat[.]me$`)
+
 // IsZaloFileHost identifies Zalo's file service as observed on upload
 // completion and in the desktop file client.
 func IsZaloFileHost(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if strings.HasSuffix(host, ".mdchat.me") {
+		return videoEdge.MatchString(host)
+	}
 	return !strings.Contains(host, "..") && !strings.HasPrefix(host, ".") && (host == "dlfl.vn" || strings.HasSuffix(host, ".dlfl.vn") ||
 		host == "flchat.vn" || strings.HasSuffix(host, ".flchat.vn") ||
 		host == "dlmd.me" || strings.HasSuffix(host, ".dlmd.me"))

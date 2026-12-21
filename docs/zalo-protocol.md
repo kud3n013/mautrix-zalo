@@ -52,6 +52,6 @@ Sync V2 requires phone approval. Only completed transfers without warnings advan
 
 ## Attachments
 
-Files can use the dedicated dlfl.vn CDN for anonymous HTTPS downloads. It receives no session headers. Outgoing files use 256000-byte chunks, file completion controls and a separate delivery request. Photos use the HD photo route. Voice and video keep their original bytes via the file route. The bridge checks sticker IDs against the catalog and image content before sending natively. Incoming stickers prefer verified animated assets and skip sprite sheets. Remaining fallbacks and test commands are listed in the README.
+Files can use dlfl.vn and redirects through flchat.vn to dlmd.me for anonymous HTTPS downloads. It receives no session headers. Outgoing files use 256000-byte chunks, file completion controls and a separate delivery request. Photos use the HD photo route. Voice and video keep their original bytes via the file route. The bridge checks sticker IDs against the catalog and image content before sending natively. Incoming stickers prefer verified animated assets and skip sprite sheets. Remaining fallbacks and test commands are listed in the README.
 
 Keep the bridge database private. Pending work may include message bodies, signed attachment links and Matrix file metadata. Confirmed delivery clears queue payloads. The history table retains imported content.

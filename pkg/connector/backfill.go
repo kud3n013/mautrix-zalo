@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
+	"net"
 	"net/url"
 	"path"
 	"slices"
@@ -283,12 +285,7 @@ func convertHistoryRow(ctx context.Context, up mediaUploader, roomID id.RoomID, 
 		}
 		part := convertLivePart(ctx, up, roomID, msg, fetch)
 		if part.Content.MsgType == event.MsgNotice {
-			if name := strings.TrimSpace(row.FileName); name != "" && !strings.Contains(name, "://") {
-				part.Content.Body += "\n" + name
-			}
-			if caption := strings.TrimSpace(row.Text); caption != "" && caption != row.FileName && !strings.Contains(caption, "://") {
-				part.Content.Body += "\n" + caption
-			}
+			part.Content.Body = historyNoticeBody(part.Content.Body, row)
 		}
 		return part
 	}
@@ -334,6 +331,16 @@ func convertHistoryRow(ctx context.Context, up mediaUploader, roomID id.RoomID, 
 		content.Body = head
 	}
 	return &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}
+}
+
+func historyNoticeBody(body string, row historyRow) string {
+	if name := strings.TrimSpace(row.FileName); name != "" && !strings.Contains(name, "://") {
+		body += "\n" + name
+	}
+	if caption := strings.TrimSpace(row.Text); caption != "" && caption != row.FileName && !strings.Contains(caption, "://") {
+		body += "\n" + caption
+	}
+	return body
 }
 
 // trustedZaloDomains mirrors the netpolicy AllowZalo host list.
@@ -426,7 +433,7 @@ var errLiveMediaTooLarge = errors.New("zalo: media is larger than the bridge lim
 // because media links carry signed parameters.
 var liveMediaFetch mediaFetcher = func(ctx context.Context, rawURL string) ([]byte, string, error) {
 	policy := netpolicy.Policy{AllowZalo: true, AllowZaloFiles: true, Timeout: 2 * time.Minute, MaxBodyBytes: maxLiveMediaBytes + 1}
-	resp, err := policy.Do(ctx, netpolicy.Request{Method: "GET", URL: rawURL})
+	resp, err := fetchMediaWithRetry(ctx, rawURL, policy.Do)
 	if err != nil {
 		var uerr *url.Error
 		if errors.As(err, &uerr) {
@@ -447,6 +454,24 @@ var liveMediaFetch mediaFetcher = func(ctx context.Context, rawURL string) ([]by
 		}
 	}
 	return resp.Body, contentType, nil
+}
+
+// Only downloads are idempotent here. Retry once for short-lived network
+// failures, never for a rejected URL, expired link, or cancelled job.
+func fetchMediaWithRetry(ctx context.Context, rawURL string, do liveDoFunc) (netpolicy.Response, error) {
+	req := netpolicy.Request{Method: "GET", URL: rawURL}
+	resp, err := do(ctx, req)
+	var netErr net.Error
+	if !(errors.As(err, &netErr) && netErr.Timeout() || errors.Is(err, io.ErrUnexpectedEOF) ||
+		resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504) {
+		return resp, err
+	}
+	select {
+	case <-ctx.Done():
+		return netpolicy.Response{}, ctx.Err()
+	case <-time.After(500 * time.Millisecond):
+		return do(ctx, req)
+	}
 }
 
 func portalRoomID(portal *bridgev2.Portal) id.RoomID {

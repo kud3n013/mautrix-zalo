@@ -342,3 +342,19 @@ func TestLastSeenUsesActiveConversations(t *testing.T) {
 		t.Fatal(got, err, calls)
 	}
 }
+
+func TestDownloadRetriesOnlyTransientFailures(t *testing.T) {
+	for _, tc := range []struct{ code, expected int }{{503, 2}, {403, 1}, {404, 1}, {200, 1}} {
+		calls := 0
+		_, err := fetchMediaWithRetry(t.Context(), "https://f.dlfl.vn/item", func(ctx context.Context, r netpolicy.Request) (netpolicy.Response, error) {
+			calls++
+			if r.Method != "GET" || len(r.Headers) > 0 {
+				t.Fatal("not anonymous")
+			}
+			return netpolicy.Response{StatusCode: tc.code}, nil
+		})
+		if err != nil || calls != tc.expected {
+			t.Fatal(err, calls)
+		}
+	}
+}

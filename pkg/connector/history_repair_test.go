@@ -110,3 +110,16 @@ func TestHistoryRepairEditsOnlyOriginalOnce(t *testing.T) {
 		t.Fatal("overwriting with a notice")
 	}
 }
+
+func TestCurrentHistoryFileNoticeMatchesOnlyExactOriginal(t *testing.T) {
+	row := historyRow{Kind: "file", FileName: "notes.txt", Text: "hello", MediaURL: "https://f.dlfl.vn/item"}
+	msg := &event.MessageEventContent{MsgType: event.MsgNotice, Body: "📎 File was not bridged: download from Zalo failed\nnotes.txt\nhello"}
+	evt := &event.Event{Type: event.EventMessage, Content: event.Content{Parsed: msg}}
+	if !exactHistoryPlaceholder(row, evt) {
+		t.Fatal("did not recognize generated notice")
+	}
+	row.FileName = "other.txt"
+	if exactHistoryPlaceholder(row, evt) {
+		t.Fatal("accepted another file")
+	}
+}

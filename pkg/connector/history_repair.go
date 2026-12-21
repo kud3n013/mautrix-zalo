@@ -184,6 +184,18 @@ func exactHistoryPlaceholder(row historyRow, evt *event.Event) bool {
 		return false
 	}
 	if content.MsgType == event.MsgNotice {
+		// Current history notices keep the filename and caption on separate
+		// lines. Match the exact rendering before trying the older format.
+		current := liveMediaLabels[kind]
+		if kind == zalolib.LiveKindSticker {
+			current = liveStickerLabel
+		}
+		for _, reason := range []string{"download from Zalo failed", "Matrix upload failed", "media upload is unavailable", "Zalo sent no download link"} {
+			body := current + " was not bridged: " + reason
+			if content.Body == historyNoticeBody(body, row) {
+				return true
+			}
+		}
 		body := label + " was not bridged: Zalo sent no download link"
 		if kind == zalolib.LiveKindSticker {
 			body = label + " was not bridged: Zalo sent no sticker id"

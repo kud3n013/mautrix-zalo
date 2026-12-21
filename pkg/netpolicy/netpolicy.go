@@ -10,7 +10,7 @@
 //     what httptest and the package tests use.
 //   - AllowZalo permits HTTPS and WSS on port 443 to official Zalo-owned domains
 //     (zalo.me, zaloapp.com, zdn.vn, zadn.vn), dialed over IPv4.
-//   - AllowZaloFiles permits anonymous HTTPS downloads on dlfl.vn.
+//   - AllowZaloFiles permits anonymous HTTPS downloads on dlfl.vn, flchat.vn and dlmd.me.
 //
 // Other names, metadata addresses, proxies, URL userinfo, and other schemes
 // are rejected before any dial. There is no general "allow the public
@@ -149,7 +149,13 @@ func (p Policy) Client() *http.Client {
 		Transport: policyTransport{p: p, base: base},
 		Timeout:   p.timeout(),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 2 {
+			// Group files can redirect from dlfl.vn through flchat.vn to
+			// dlmd.me. Each hop must still pass the anonymous download policy.
+			limit := 2
+			if p.AllowZaloFiles && IsZaloFileHost(req.URL.Hostname()) {
+				limit = 4
+			}
+			if len(via) >= limit {
 				return fmt.Errorf("%w: too many redirects", ErrURLRejected)
 			}
 			return p.checkRequest(req)
@@ -225,7 +231,9 @@ func (p Policy) checkRequest(r *http.Request) error {
 // completion and in the desktop file client.
 func IsZaloFileHost(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	return !strings.Contains(host, "..") && !strings.HasPrefix(host, ".") && (host == "dlfl.vn" || strings.HasSuffix(host, ".dlfl.vn"))
+	return !strings.Contains(host, "..") && !strings.HasPrefix(host, ".") && (host == "dlfl.vn" || strings.HasSuffix(host, ".dlfl.vn") ||
+		host == "flchat.vn" || strings.HasSuffix(host, ".flchat.vn") ||
+		host == "dlmd.me" || strings.HasSuffix(host, ".dlmd.me"))
 }
 
 func trustedZaloHost(host string) bool {

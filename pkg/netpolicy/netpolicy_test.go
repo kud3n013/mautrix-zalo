@@ -257,6 +257,9 @@ func TestZaloFileCDNIsAnonymousAndDownloadOnly(t *testing.T) {
 		ok                  bool
 	}{
 		{"GET", "https://f.dlfl.vn/doc", "", true},
+		{"GET", "https://f.flchat.vn/doc", "", true},
+		{"GET", "https://f.flchat.vn/doc", "Cookie", false},
+		{"GET", "https://f.flchat.vn.invalid/doc", "", false},
 		{"POST", "https://f.dlfl.vn/doc", "", false},
 		{"GET", "http://f.dlfl.vn/doc", "", false},
 		{"GET", "https://f.dlfl.vn:444/doc", "", false},
@@ -278,5 +281,32 @@ func TestZaloFileCDNIsAnonymousAndDownloadOnly(t *testing.T) {
 		if err := policy.checkRequest(req); (err == nil) != tc.ok {
 			t.Fatal(tc, err)
 		}
+	}
+}
+
+func TestGroupFileRedirects(t *testing.T) {
+	client := Policy{AllowZalo: true, AllowZaloFiles: true}.Client()
+	var via []*http.Request
+	for _, host := range []string{"files.dlfl.vn", "download.flchat.vn", "files.dlmd.me"} {
+		r, err := http.NewRequest(http.MethodGet, "https://"+host+"/sample", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(via) > 0 {
+			r.Header.Set("Referer", "https://files.dlfl.vn/previous")
+			if err = client.CheckRedirect(r, via); err != nil || r.Header.Get("Referer") != "" {
+				t.Fatal("failed anonymous redirect", err)
+			}
+		}
+		via = append(via, r)
+	}
+	for _, raw := range []string{"http://f.dlmd.me/test", "https://f.dlmd.me.example.org/test", "https://f.dlmd.me:8080/test"} {
+		r, _ := http.NewRequest(http.MethodGet, raw, nil)
+		if client.CheckRedirect(r, via) == nil {
+			t.Fatal("allowed unexpected redirect", raw)
+		}
+	}
+	if client.CheckRedirect(via[0], append(via, via[0])) == nil {
+		t.Fatal("unbounded redirects")
 	}
 }

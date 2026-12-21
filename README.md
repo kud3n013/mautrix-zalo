@@ -26,7 +26,7 @@ Start in one existing Zalo room. Keep the primary phone online and approve each 
 - `!zalo sync-phone here` requests all available messages for that room after discovering the phone's conversation index.
 - `!zalo sync-phone report` checks saved history against bridge mappings, samples up to 25 mapped attachments and counts pending deliveries. It makes no edits.
 - `!zalo sync-phone` resumes from the last completed transfer, overlapping the boundary millisecond. `!zalo sync-phone full` requests all available direct and group history again, including unchanged chats. Use `!zalo sync-phone cancel` to stop a transfer.
-- Reply to an old placeholder with `!zalo repair-media` to check it. Repeat with `!zalo repair-media apply` to attempt one in-place edit after verifying the original. A full phone transfer may supply a fresh link. Expired files can remain unavailable.
+- Reply to an old placeholder with `!zalo repair-media` to check it. Repeat with `!zalo repair-media apply` to attempt one in-place edit after verifying the original. When the bridge cannot decrypt an old event or check its edits, it leaves the placeholder alone. This includes encrypted rooms with `ratchet_on_decrypt` enabled. A full phone transfer may supply a fresh link. Expired files can remain unavailable.
 
 A transfer can only recover what Zalo returns. Keep backfill and its queue enabled with appropriate DM and group limits. Test a DM and a group before using full import. Existing rooms are reused. Gaps between already bridged messages appear in the report. Automatic middle insertion is disabled while ordering and notifications remain unverified.
 

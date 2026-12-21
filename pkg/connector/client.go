@@ -49,6 +49,7 @@ type ZaloClient struct {
 	connector     *ZaloConnector
 	login         *bridgev2.UserLogin
 	meta          *UserLoginMetadata
+	loginMu       sync.RWMutex // bridgev2 polls IsLoggedIn while Connect publishes the session
 	session       Session
 	remoteUserID  networkid.UserID
 	pollCancel    context.CancelFunc
@@ -331,8 +332,7 @@ func (c *ZaloClient) connectOutcome(ctx context.Context) ([]*simplevent.ChatResy
 	if c.login != nil && c.login.UserLogin != nil && c.login.ID != "" && string(c.login.ID) != account.UserID {
 		return nil, status.BridgeState{StateEvent: status.StateBadCredentials, Error: StateErrorSessionIncomplete, Message: "stored login belongs to a different Zalo account"}
 	}
-	c.session = session
-	c.remoteUserID = userID
+	c.setSession(session, userID)
 	if provider, ok := session.(interface{ SessionMetadata() SessionMetadata }); ok {
 		refreshed := provider.SessionMetadata()
 		if refreshed.ZpwSek == c.meta.Cookies[SessionCookieName] {
@@ -455,7 +455,18 @@ func (c *ZaloClient) Disconnect() {
 }
 
 func (c *ZaloClient) IsLoggedIn() bool {
-	return c != nil && c.session != nil && c.remoteUserID != ""
+	if c == nil {
+		return false
+	}
+	c.loginMu.RLock()
+	defer c.loginMu.RUnlock()
+	return c.session != nil && c.remoteUserID != ""
+}
+
+func (c *ZaloClient) setSession(session Session, uid networkid.UserID) {
+	c.loginMu.Lock()
+	defer c.loginMu.Unlock()
+	c.session, c.remoteUserID = session, uid
 }
 
 func (c *ZaloClient) LogoutRemote(ctx context.Context) {
@@ -470,18 +481,24 @@ func (c *ZaloClient) LogoutRemote(ctx context.Context) {
 	if errors.Is(err, ErrNotImplemented) {
 		zerolog.Ctx(ctx).Warn().Msg("Zalo logout is not implemented; local session was dropped and the remote cookie was not revoked")
 	}
-	c.session = nil
-	c.remoteUserID = ""
+	c.setSession(nil, "")
 }
 
 func (c *ZaloClient) IsThisUser(ctx context.Context, userID networkid.UserID) bool {
-	return c.IsLoggedIn() && userID == c.remoteUserID
+	if c == nil {
+		return false
+	}
+	c.loginMu.RLock()
+	defer c.loginMu.RUnlock()
+	return c.session != nil && c.remoteUserID != "" && userID == c.remoteUserID
 }
 
 func (c *ZaloClient) GetUserID() networkid.UserID {
 	if c == nil {
 		return ""
 	}
+	c.loginMu.RLock()
+	defer c.loginMu.RUnlock()
 	return c.remoteUserID
 }
 

@@ -8,6 +8,8 @@ The Go connector uses Matrix bridgev2 and the Zalo PC session. Direct chats and 
 
 Set `ZALO_CHAT_STREAM=1` to pilot realtime chat queues. The stream and Sync V2 share a socket. The first successful HTTP snapshot records a baseline and queues timestamped messages that arrived since polling started. Later snapshots reconcile new messages, including across restarts. The configured `network.poll_interval_seconds` accepts 5–3600 with an effective minimum of 30 seconds. Snapshot-only operation can miss a burst.
 
+Set `bridge.send_reconnect_wait: 30s` in the Beeper config to let outgoing events wait for the saved Zalo login during startup. The default `0s` can reject messages before they reach the outbox. The wait ends early when the login is ready. It does not replay failed events.
+
 During stream recovery, the bridge saves incoming pages and HTTP snapshots before delivering the pending messages in timestamp order. It releases the queue after the final recovery page or allows fallback delivery after 15 seconds. A message recovered after newer events have reached Matrix can still appear late. Reimporting history preserves existing Matrix events and their timeline positions.
 
 When only a client ID is available, the bridge also uses the sender to distinguish simultaneous messages in the same chat. Interrupted multi-page pulls retain the IDs needed for the next page. Incoming texts and self messages stay queued until the bridge records a Matrix mapping. The outbox records the original Matrix event and client ID. It retries confirmed pre-delivery network failures. If a send might have reached Zalo, check the conversation before resending. A matching text echo can settle the send. This requires an established login and an event delivered to the connector.

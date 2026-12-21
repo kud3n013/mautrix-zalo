@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -492,14 +493,10 @@ var liveMediaFetch mediaFetcher = func(ctx context.Context, rawURL string) ([]by
 	policy := netpolicy.Policy{AllowZalo: true, AllowZaloFiles: true, Timeout: 2 * time.Minute, MaxBodyBytes: maxLiveMediaBytes + 1}
 	resp, err := fetchMediaWithRetry(ctx, rawURL, policy.Do)
 	if err != nil {
-		var uerr *url.Error
-		if errors.As(err, &uerr) {
-			err = uerr.Err
-		}
-		return nil, "", fmt.Errorf("zalo: media download: %s", stripQuery(err.Error()))
+		return nil, "", &mediaDownloadError{reason: downloadFailureReason(err)}
 	}
 	if resp.StatusCode != 200 {
-		return nil, "", fmt.Errorf("zalo: media download: HTTP %d", resp.StatusCode)
+		return nil, "", &mediaDownloadError{reason: fmt.Sprintf("HTTP %d", resp.StatusCode)}
 	}
 	if len(resp.Body) > maxLiveMediaBytes {
 		return nil, "", errLiveMediaTooLarge
@@ -513,13 +510,44 @@ var liveMediaFetch mediaFetcher = func(ctx context.Context, rawURL string) ([]by
 	return resp.Body, contentType, nil
 }
 
+// Never log the underlying request, redirect targets or signed path.
+type mediaDownloadError struct{ reason string }
+
+const (
+	downloadTimeout     = "timeout"
+	downloadInterrupted = "interrupted"
+)
+
+func (e *mediaDownloadError) Error() string { return "zalo: media download: " + e.reason }
+
+func downloadFailureReason(err error) string {
+	var netErr net.Error
+	var download *mediaDownloadError
+	switch {
+	case errors.As(err, &download):
+		return download.reason
+	case errors.Is(err, errLiveMediaTooLarge):
+		return "size limit"
+	case errors.Is(err, netpolicy.ErrURLRejected) || errors.Is(err, netpolicy.ErrDisabled):
+		return "policy"
+	case errors.Is(err, context.Canceled):
+		return "cancelled"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return downloadTimeout
+	case errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET):
+		return downloadInterrupted
+	default:
+		return "network"
+	}
+}
+
 // Only downloads are idempotent here. Retry once for short-lived network
 // failures, never for a rejected URL, expired link, or cancelled job.
 func fetchMediaWithRetry(ctx context.Context, rawURL string, do liveDoFunc) (netpolicy.Response, error) {
 	req := netpolicy.Request{Method: "GET", URL: rawURL}
 	resp, err := do(ctx, req)
-	var netErr net.Error
-	if !(errors.As(err, &netErr) && netErr.Timeout() || errors.Is(err, io.ErrUnexpectedEOF) ||
+	reason := downloadFailureReason(err)
+	if !(reason == downloadTimeout || reason == downloadInterrupted || resp.StatusCode == 408 || resp.StatusCode == 500 ||
 		resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504) {
 		return resp, err
 	}
@@ -657,7 +685,13 @@ func convertLiveMedia(ctx context.Context, up mediaUploader, roomID id.RoomID, m
 	}
 	mimeType := liveMediaMIME(msg, contentType, data)
 	if err != nil || len(data) == 0 || !mediaTypeMatches(msg.Kind, mimeType) {
-		zerolog.Ctx(ctx).Warn().Str("wire_type", msg.WireType).Msg("Failed to download Zalo media")
+		reason := "unexpected media type"
+		if err != nil {
+			reason = downloadFailureReason(err)
+		} else if len(data) == 0 {
+			reason = "empty"
+		}
+		zerolog.Ctx(ctx).Warn().Str("wire_type", msg.WireType).Str("reason", reason).Msg("Failed to download Zalo media")
 		return noticePart(label + " was not bridged: download from Zalo failed")
 	}
 	// Encryption may overwrite data during upload. Inspect the plaintext first.

@@ -87,7 +87,7 @@ func (c *ZaloClient) planChatResyncs(ctx context.Context, chats []RemoteChat) ([
 		}
 		if ts, found := latest[string(evt.PortalKey.ID)]; found {
 			evt.ChatInfo.CanBackfill = true
-			evt.LatestMessageTS = unixMillis(ts)
+			setHistoryBoundary(evt, ts)
 			delete(latest, string(evt.PortalKey.ID))
 		}
 		events = append(events, evt)
@@ -291,4 +291,13 @@ func (c *ZaloClient) userInfo(user RemoteUser) (*bridgev2.UserInfo, error) {
 		Name:         ptr.Ptr(name),
 		ExtraUpdates: c.ghostAvatarUpdate(user),
 	}, nil
+}
+
+// A phone import can add a sibling at the exact millisecond already bridged.
+// FetchMessages checks IDs before converting or uploading that sibling.
+func setHistoryBoundary(evt *simplevent.ChatResync, ts int64) {
+	evt.LatestMessageTS = unixMillis(ts)
+	evt.CheckNeedsBackfillFunc = func(_ context.Context, latest *database.Message) (bool, error) {
+		return ts > 0 && (latest == nil || latest.Timestamp.UnixMilli() <= ts), nil
+	}
 }

@@ -22,6 +22,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/bridgev2/simplevent"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -70,6 +71,9 @@ func (c *ZaloClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 	var anchorTS int64
 	if params.AnchorMessage != nil {
 		anchorTS = params.AnchorMessage.Timestamp.UnixMilli()
+		if _, live := c.session.(liveEventPoller); live && store != nil && c.canQueue() && params.Portal.Receiver == c.login.ID {
+			return c.fetchCatchup(ctx, store, params.Portal, anchorTS, limit)
+		}
 	}
 	byID := make(map[string]*bridgev2.BackfillMessage)
 	if store != nil {
@@ -148,6 +152,43 @@ func (c *ZaloClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 		}
 		resp.Cursor = networkid.PaginationCursor(historyCursor(first.Timestamp.UnixMilli(), firstID))
 		resp.HasMore = store.HasOlder(ctx, loginID, chatID, first.Timestamp.UnixMilli(), firstID)
+	}
+	return resp, nil
+}
+
+func (c *ZaloClient) fetchCatchup(ctx context.Context, store *historyStore, portal *bridgev2.Portal, anchorTS int64, limit int) (*bridgev2.FetchMessagesResponse, error) {
+	key := portal.PortalKey
+	rows, more, err := store.catchup(ctx, string(c.login.Bridge.ID), c.loginID(), string(key.ID), anchorTS, limit)
+	if err != nil {
+		return nil, err
+	}
+	resp := &bridgev2.FetchMessagesResponse{Forward: true, AggressiveDeduplication: true}
+	for _, row := range rows {
+		msg, err := c.historyBackfillMessage(ctx, portal, row)
+		if err != nil {
+			return nil, fmt.Errorf("convert phone catch-up: %w", err)
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		resp.Messages = append(resp.Messages, msg)
+	}
+	if more {
+		// bridgev2 ignores HasMore for forward requests. It can also invoke
+		// CompleteCallback on a deduplicated batch. Require durable progress
+		// before requesting another page through the same portal queue.
+		last := resp.Messages[len(resp.Messages)-1].ID
+		resp.CompleteCallback = func() {
+			part, err := c.login.Bridge.DB.Message.GetFirstPartByID(ctx, key.Receiver, last)
+			if err != nil || part == nil || part.Room != key || part.MXID == "" || part.HasFakeMXID() {
+				zerolog.Ctx(ctx).Warn().Err(err).Msg("Stopping phone catch-up without a confirmed page boundary")
+				return
+			}
+			go c.login.QueueRemoteEvent(&simplevent.ChatResync{
+				EventMeta:              simplevent.EventMeta{Type: bridgev2.RemoteEventChatResync, PortalKey: key},
+				CheckNeedsBackfillFunc: func(context.Context, *database.Message) (bool, error) { return true, nil },
+			})
+		}
 	}
 	return resp, nil
 }

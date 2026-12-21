@@ -276,8 +276,14 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 		if unscheduled := len(touched) - scheduled; unscheduled > 0 {
 			msg += fmt.Sprintf(" Could not queue %d chats.", unscheduled)
 		}
-		if result.Dropped > 0 {
-			msg += fmt.Sprintf(" %d messages could not be matched to a chat and were skipped.", result.Dropped)
+		if onlyThread != "" && result.Conversations == 0 {
+			msg += " The phone index did not match this chat. No message history was requested."
+		}
+		if n := result.Drops.UnroutableConversations; n > 0 {
+			msg += fmt.Sprintf(" Could not match %d conversations in the phone index.", n)
+		}
+		if dropped := result.Dropped - result.Drops.UnroutableConversations; dropped > 0 {
+			msg += fmt.Sprintf(" %d messages could not be matched to a chat and were skipped.", dropped)
 		}
 		if n := len(result.Warnings); n > 0 {
 			msg += fmt.Sprintf(" %d transfer warnings. Some history may be missing. Run `sync-phone report` to check stored history.", n)
@@ -363,11 +369,18 @@ func (c *ZaloClient) scheduleHistoryBackfill(ctx context.Context, touched map[st
 		if res := c.login.QueueRemoteEvent(evt); !res.Success || res.Ignored {
 			continue
 		}
-		if portal, err := br.GetExistingPortalByKey(ctx, key); err == nil && portal != nil && portal.MXID != "" {
+		portal, err := br.GetExistingPortalByKey(ctx, key)
+		if err != nil {
+			log.Warn().Err(err).Msg("Failed to check history portal")
+			continue
+		}
+		if portal != nil && portal.MXID != "" {
 			if err := br.DB.BackfillTask.EnsureExists(ctx, key, c.login.ID); err != nil {
 				log.Warn().Err(err).Str("chat_id", chatID).Msg("Failed to ensure backfill task")
+				continue
 			} else if err := br.DB.BackfillTask.MarkNotDone(ctx, key, c.login.ID); err != nil {
 				log.Warn().Err(err).Str("chat_id", chatID).Msg("Failed to reopen backfill task")
+				continue
 			}
 		}
 		scheduled++
@@ -404,7 +417,7 @@ func (c *ZaloClient) phoneSyncResync(friends map[string]RemoteChat, chatID strin
 			}
 		}
 	}
-	return &simplevent.ChatResync{
+	evt := &simplevent.ChatResync{
 		EventMeta: simplevent.EventMeta{
 			Type:         bridgev2.RemoteEventChatResync,
 			PortalKey:    key,
@@ -413,9 +426,10 @@ func (c *ZaloClient) phoneSyncResync(friends map[string]RemoteChat, chatID strin
 				return l.Str("chat_id", chatID).Str("source", "phone_sync")
 			},
 		},
-		ChatInfo:        info,
-		LatestMessageTS: unixMillis(thread.newest),
-	}, true
+		ChatInfo: info,
+	}
+	setHistoryBoundary(evt, thread.newest)
+	return evt, true
 }
 
 // phoneSyncChat describes a synced thread the chat list does not know. The

@@ -77,8 +77,20 @@ func (s *liveSession) DecryptGlobalIDs(ctx context.Context, ids []string) (map[s
 	if code := responseCode(response); code != 0 {
 		return nil, fmt.Errorf("zalo: gid/decrypt error %d: %s", code, responseMessage(response))
 	}
+	return globalIDMappings(response, ids)
+}
+
+// The profile service can wrap the ID map in a second data envelope.
+// Only consume requested keys, never status fields from either envelope.
+func globalIDMappings(response map[string]any, ids []string) (map[string]string, error) {
+	data := responseData(response)
+	if code := responseCode(data); code != 0 {
+		return nil, fmt.Errorf("zalo: gid/decrypt error %d", code)
+	}
+	data = responseData(data)
 	out := make(map[string]string, len(ids))
-	for global, value := range responseData(response) {
+	for _, global := range ids {
+		value := data[global]
 		local := ""
 		switch v := value.(type) {
 		case string:

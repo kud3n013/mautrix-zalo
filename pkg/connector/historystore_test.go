@@ -418,3 +418,47 @@ func TestPartialPhoneImportKeepsLastCompleteBoundary(t *testing.T) {
 		t.Fatal("partial batch advanced transfer checkpoint")
 	}
 }
+
+func TestPhoneCatchupPagesAcrossEqualTimestamps(t *testing.T) {
+	ctx := t.Context()
+	c, h, _ := newTestHistoryClient(t)
+	c.login.Bridge = &bridgev2.Bridge{ID: "test"}
+	msgs := historyMsgs(7)
+	for i := range msgs[:5] {
+		msgs[i].Timestamp = msgs[0].Timestamp
+	}
+	if _, err := h.Insert(ctx, "9999", msgs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(ctx, `CREATE TABLE message (bridge_id TEXT, room_receiver TEXT, id TEXT);
+ INSERT INTO message VALUES ('test','9999','1111/b1'),('another','9999','1111/a1'),('test','other','1111/c1')`); err != nil {
+		t.Fatal(err)
+	}
+	evt, ok := c.phoneSyncResync(nil, "1111", phoneSyncThread{newest: msgs[0].Timestamp})
+	if !ok {
+		t.Fatal("missing resync")
+	}
+	anchor := &database.Message{Timestamp: time.UnixMilli(msgs[0].Timestamp)}
+	if needs, err := evt.CheckNeedsBackfill(ctx, anchor); err != nil || !needs {
+		t.Fatal("same millisecond was ignored")
+	}
+	portal := &bridgev2.Portal{Portal: &database.Portal{PortalKey: evt.PortalKey}}
+	for i, want := range []string{"1111/a1,1111/c1", "1111/d1,1111/e1", "1111/f1,1111/g1", ""} {
+		page, err := c.fetchCatchup(ctx, h, portal, anchor.Timestamp.UnixMilli(), 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(backfillIDs(page.Messages), ","); got != want || (page.CompleteCallback != nil) != (i < 2) {
+			t.Fatalf("page %d: %s", i, got)
+		}
+		for _, msg := range page.Messages {
+			if _, err := h.db.Exec(ctx, "INSERT INTO message VALUES ('test','9999',$1)", msg.ID); err != nil {
+				t.Fatal(err)
+			}
+			anchor.Timestamp = msg.Timestamp
+		}
+	}
+	if needs, _ := evt.CheckNeedsBackfill(ctx, anchor); needs {
+		t.Fatal("resync behind anchor")
+	}
+}

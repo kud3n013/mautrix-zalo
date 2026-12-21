@@ -316,3 +316,24 @@ func (h *historyStore) recordCompleted(ctx context.Context, login string, thread
 		return nil
 	})
 }
+
+// catchup selects the earliest missing page at or after the last bridged
+// millisecond. A newest-first limit here would strand the intervening rows
+// behind the next Matrix anchor. Mappings also break ties across pages.
+func (h *historyStore) catchup(ctx context.Context, bridgeID, loginID, chatID string, anchorTS int64, limit int) ([]historyRow, bool, error) {
+	rows, err := h.db.Query(ctx, `
+ SELECT `+historyColumns+`
+ FROM zalo_phone_history h
+ WHERE login_id=$1 AND chat_id=$2 AND ts >= $3
+ AND NOT EXISTS (SELECT 1 FROM message m WHERE m.bridge_id=$4
+ AND m.room_receiver=h.login_id AND m.id=h.chat_id || '/' || h.msg_id)
+ ORDER BY ts, msg_id LIMIT $5`, loginID, chatID, anchorTS, bridgeID, limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	out, err := scanHistory(rows)
+	if err != nil {
+		return nil, false, err
+	}
+	return out[:min(limit, len(out))], len(out) > limit, nil
+}

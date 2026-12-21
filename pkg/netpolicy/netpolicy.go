@@ -10,6 +10,7 @@
 //     what httptest and the package tests use.
 //   - AllowZalo permits HTTPS and WSS on port 443 to official Zalo-owned domains
 //     (zalo.me, zaloapp.com, zdn.vn, zadn.vn), dialed over IPv4.
+//   - AllowZaloFiles permits anonymous HTTPS downloads on dlfl.vn.
 //
 // Other names, metadata addresses, proxies, URL userinfo, and other schemes
 // are rejected before any dial. There is no general "allow the public
@@ -45,6 +46,9 @@ type Policy struct {
 	// AllowZalo permits HTTPS requests to official Zalo-owned domains only.
 	// It is disabled by default; the live connector opts in explicitly.
 	AllowZalo bool
+	// AllowZaloFiles enables anonymous GETs from the dedicated file CDN.
+	// Keep it separate from authenticated API and WebSocket hosts.
+	AllowZaloFiles bool
 	// Dial, when set, is called only after an address is allowed. Tests use it
 	// to prove forbidden addresses never reach a real dial.
 	Dial DialFunc
@@ -95,7 +99,7 @@ func (p Policy) DialContext(ctx context.Context, network, addr string) (net.Conn
 		return nil, fmt.Errorf("%w: missing port", ErrURLRejected)
 	}
 	loopbackAllowed := p.AllowLoopback && exactLoopback(host)
-	zaloAllowed := p.AllowZalo && trustedZaloHost(host) && port == "443"
+	zaloAllowed := (p.AllowZalo && trustedZaloHost(host) || p.AllowZaloFiles && IsZaloFileHost(host)) && port == "443"
 	if !loopbackAllowed && !zaloAllowed {
 		return nil, fmt.Errorf("%w: %s", ErrDisabled, host)
 	}
@@ -190,7 +194,19 @@ func (p Policy) checkRequest(r *http.Request) error {
 	if p.AllowLoopback && exactLoopback(host) {
 		return nil
 	}
-	if p.AllowZalo && trustedZaloHost(host) {
+	fileCDN := p.AllowZaloFiles && IsZaloFileHost(host)
+	if fileCDN {
+		if r.Method != http.MethodGet || r.Body != nil && r.Body != http.NoBody {
+			return fmt.Errorf("%w: file CDN requires a GET", ErrURLRejected)
+		}
+		for k := range r.Header {
+			if !strings.EqualFold(k, "Referer") && !strings.EqualFold(k, "User-Agent") {
+				return fmt.Errorf("%w: unexpected header for anonymous CDN", ErrURLRejected)
+			}
+		}
+		r.Header.Del("Referer")
+	}
+	if fileCDN || p.AllowZalo && trustedZaloHost(host) {
 		if r.URL.Scheme != "https" {
 			return fmt.Errorf("%w: Zalo requires HTTPS", ErrURLRejected)
 		}
@@ -203,6 +219,13 @@ func (p Policy) checkRequest(r *http.Request) error {
 		return fmt.Errorf("%w: missing host", ErrURLRejected)
 	}
 	return fmt.Errorf("%w: %s", ErrDisabled, host)
+}
+
+// IsZaloFileHost identifies Zalo's file service as observed on upload
+// completion and in the desktop file client.
+func IsZaloFileHost(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	return !strings.Contains(host, "..") && !strings.HasPrefix(host, ".") && (host == "dlfl.vn" || strings.HasSuffix(host, ".dlfl.vn"))
 }
 
 func trustedZaloHost(host string) bool {

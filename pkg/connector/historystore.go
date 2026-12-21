@@ -153,7 +153,7 @@ func (h *historyStore) refreshAttachment(ctx context.Context, loginID string, m 
 		return err
 	}
 	url, thumb := m.MediaURL, m.ThumbURL
-	if !trustedZaloHTTPS(url) {
+	if !trustedAttachmentURL(url) {
 		url = ""
 	}
 	if !trustedZaloHTTPS(thumb) {

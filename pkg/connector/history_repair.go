@@ -173,7 +173,7 @@ func exactHistoryPlaceholder(row historyRow, evt *event.Event) bool {
 	} else if kind == zalolib.LiveKindPhoto && link == "" {
 		link = strings.TrimSpace(row.ThumbURL)
 	}
-	if !trustedZaloHTTPS(link) {
+	if !trustedAttachmentURL(link) {
 		return false
 	}
 	if kind == zalolib.LiveKindFile && strings.TrimSpace(row.FileName) != "" {

@@ -235,7 +235,7 @@ func (u *mediaUpload) upload(ctx context.Context) (RemoteMessage, error) {
 		}
 	} else {
 		fileURL := firstString(d, "url", "fileUrl", "normalUrl")
-		if !trustedZaloHTTPS(fileURL) {
+		if !trustedAttachmentURL(fileURL) {
 			return RemoteMessage{}, errors.New("zalo: untrusted file URL")
 		}
 		ext := strings.TrimPrefix(path.Ext(u.request.FileName), ".")

@@ -339,9 +339,17 @@ func convertHistoryRow(ctx context.Context, up mediaUploader, roomID id.RoomID, 
 // trustedZaloDomains mirrors the netpolicy AllowZalo host list.
 var trustedZaloDomains = []string{"zalo.me", "zaloapp.com", "zdn.vn", "zadn.vn"}
 
-// trustedZaloHTTPS reports whether raw is an https URL on port 443 of a
+// trustedAttachmentURL reports whether raw is an https URL on port 443 of a
 // Zalo-owned host, without userinfo.
+func trustedAttachmentURL(raw string) bool {
+	return trustedZaloURL(raw, true)
+}
+
 func trustedZaloHTTPS(raw string) bool {
+	return trustedZaloURL(raw, false)
+}
+
+func trustedZaloURL(raw string, allowFiles bool) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" {
 		return false
@@ -350,6 +358,9 @@ func trustedZaloHTTPS(raw string) bool {
 		return false
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if allowFiles && netpolicy.IsZaloFileHost(u.Hostname()) {
+		return true
+	}
 	for _, domain := range trustedZaloDomains {
 		if host == domain || strings.HasSuffix(host, "."+domain) {
 			return true
@@ -414,7 +425,7 @@ var errLiveMediaTooLarge = errors.New("zalo: media is larger than the bridge lim
 // Zalo-owned hosts only, dialed over IPv4. Errors never include the URL,
 // because media links carry signed parameters.
 var liveMediaFetch mediaFetcher = func(ctx context.Context, rawURL string) ([]byte, string, error) {
-	policy := netpolicy.Policy{AllowZalo: true, Timeout: 2 * time.Minute, MaxBodyBytes: maxLiveMediaBytes + 1}
+	policy := netpolicy.Policy{AllowZalo: true, AllowZaloFiles: true, Timeout: 2 * time.Minute, MaxBodyBytes: maxLiveMediaBytes + 1}
 	resp, err := policy.Do(ctx, netpolicy.Request{Method: "GET", URL: rawURL})
 	if err != nil {
 		var uerr *url.Error
@@ -536,7 +547,7 @@ func convertLiveMedia(ctx context.Context, up mediaUploader, roomID id.RoomID, m
 	}
 	media := *msg.Media
 	msg.Media = &media
-	if !trustedZaloHTTPS(media.URL) {
+	if !trustedAttachmentURL(media.URL) {
 		media.URL = ""
 	}
 	// Only a photo's own preview can stand in for expired or absent media.

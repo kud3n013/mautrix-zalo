@@ -249,3 +249,34 @@ func TestStdlibDefaultIsGuarded(t *testing.T) {
 		t.Fatalf("http.Get error %v", err)
 	}
 }
+
+func TestZaloFileCDNIsAnonymousAndDownloadOnly(t *testing.T) {
+	policy := Policy{AllowZaloFiles: true}
+	for _, tc := range []struct {
+		method, url, header string
+		ok                  bool
+	}{
+		{"GET", "https://f.dlfl.vn/doc", "", true},
+		{"POST", "https://f.dlfl.vn/doc", "", false},
+		{"GET", "http://f.dlfl.vn/doc", "", false},
+		{"GET", "https://f.dlfl.vn:444/doc", "", false},
+		{"GET", "https://f.dlfl.vn.evil.example/doc", "", false},
+		{"GET", "https://f.dlfl.vn/doc", "Cookie", false},
+		{"GET", "https://f.dlfl.vn/doc", "Authorization", false},
+		{"GET", "https://f.dlfl.vn/doc", "X-Session", false},
+	} {
+		req, err := http.NewRequest(tc.method, tc.url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.header != "" {
+			req.Header.Set(tc.header, "test")
+		}
+		if err := (Policy{AllowZalo: true}).checkRequest(req); err == nil {
+			t.Fatal("normal API policy admitted file CDN")
+		}
+		if err := policy.checkRequest(req); (err == nil) != tc.ok {
+			t.Fatal(tc, err)
+		}
+	}
+}

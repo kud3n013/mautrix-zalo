@@ -160,5 +160,5 @@ func historyPlaceholder(row historyRow, evt *event.Event) bool {
 		return true
 	}
 	idx := strings.LastIndexByte(msg.Body, '\n')
-	return idx > 0 && strings.HasPrefix(msg.Body, label) && trustedZaloHTTPS(msg.Body[idx+1:])
+	return idx > 0 && strings.HasPrefix(msg.Body, label) && trustedAttachmentURL(msg.Body[idx+1:])
 }

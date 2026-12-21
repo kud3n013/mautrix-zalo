@@ -60,6 +60,8 @@ func TestConvertHistoryRowMediaFallbacks(t *testing.T) {
 		{"photo lookalike", historyRow{Kind: "photo", MediaURL: "https://zdn.vn.evil.example/t.jpg"}, event.MsgNotice, "", ""},
 		{"video thumb is not the video", historyRow{Kind: "video", ThumbURL: "https://f.zdn.vn/t.jpg"}, event.MsgNotice, "", ""},
 		{"file", historyRow{Kind: "file", FileName: "a.pdf", MediaURL: "https://f.zdn.vn/f?sig=abc"}, event.MsgFile, "application/pdf", "https://f.zdn.vn/f?sig=abc"},
+		{"file CDN", historyRow{Kind: "file", FileName: "notes.txt", MediaURL: "https://cdn.dlfl.vn/document"}, event.MsgFile, "text/plain", "https://cdn.dlfl.vn/document"},
+		{"file CDN lookalike", historyRow{Kind: "file", MediaURL: "https://files.dlfl.vn.example/file"}, event.MsgNotice, "", ""},
 		{"voice old row", historyRow{Kind: "voice"}, event.MsgNotice, "", ""},
 		{"voice", historyRow{Kind: "voice", MediaURL: "https://f.zdn.vn/v"}, event.MsgAudio, "audio/mp4", "https://f.zdn.vn/v"},
 		{"audio file", historyRow{Kind: "file", FileName: "song.mp3", MediaURL: "https://f.zdn.vn/song"}, event.MsgAudio, "audio/mpeg", "https://f.zdn.vn/song"},

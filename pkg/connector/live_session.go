@@ -60,6 +60,9 @@ type liveSession struct {
 	computerName string
 	pollState    longPollState
 	pollThreads  []string
+
+	// Distinct chat IDs from the latest successful snapshot.
+	receiptThreads []string
 }
 
 type longPollQueue struct {

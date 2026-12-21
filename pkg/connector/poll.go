@@ -504,28 +504,79 @@ func (s *liveSession) PollLive(ctx context.Context) (zalolib.LastMsgsBatch, erro
 	if err != nil {
 		return zalolib.LastMsgsBatch{}, err
 	}
-	return zalolib.ParseLastMsgs(raw, selfID)
+	batch, err := zalolib.ParseLastMsgs(raw, selfID)
+	if err != nil {
+		return batch, err
+	}
+	// The receipt endpoint expects the active conversations, including
+	// groups that were absent from the DM cursor in the snapshot request.
+	var threads []string
+	seen := map[string]bool{}
+	for _, msg := range batch.Messages {
+		if id := msg.ConversationID; id != "" && !seen[id] {
+			seen[id] = true
+			threads = append(threads, id)
+		}
+	}
+	s.mu.Lock()
+	s.receiptThreads = threads
+	s.mu.Unlock()
+	return batch, nil
 }
 
-// GetLastSeen fetches /api/preloadconvers/get-last-seen (cmd 12009) and
-// reduces delivereds[] and groupSeens[] the way the desktop client does.
+// The PC request for cmd 12009 contains a stringified param with up to 50
+// bare IDs of each kind. An IMEI alone is rejected with code 111.
 func (s *liveSession) GetLastSeen(ctx context.Context) ([]zalolib.ReceiptEntry, error) {
 	s.mu.RLock()
 	host := firstOr(s.meta.ServiceMap.Chat, firstOr(s.meta.ServiceMap.Conversation, "https://tt-convers-wpa.chat.zalo.me"))
-	imei := s.meta.IMEI
+	threads := s.receiptThreads
 	s.mu.RUnlock()
-	response, err := s.encryptedRequest(ctx, "GET", host, "/api/preloadconvers/get-last-seen", map[string]any{"imei": imei})
-	if err != nil {
-		return nil, err
+	groups, peers := []string{}, []string{}
+	for _, chat := range threads {
+		if zalolib.IsGroupConversationID(chat) {
+			groups = append(groups, strings.TrimPrefix(chat, zalolib.GroupIDPrefix))
+		} else {
+			peers = append(peers, chat)
+		}
 	}
-	if code := responseCode(response); code != 0 {
-		return nil, fmt.Errorf("zalo: get-last-seen error %d: %s", code, responseMessage(response))
+	var out []zalolib.ReceiptEntry
+	for len(groups)+len(peers) > 0 {
+		g, d := min(len(groups), 50), min(len(peers), 50)
+		param, err := json.Marshal(map[string][]string{"group": groups[:g], "oneone": peers[:d]})
+		if err != nil {
+			return out, err
+		}
+		groups, peers = groups[g:], peers[d:]
+		response, err := s.encryptedRequest(ctx, "GET", host, "/api/preloadconvers/get-last-seen", map[string]string{"param": string(param)})
+		if err != nil {
+			return out, err
+		}
+		if code := responseCode(response); code != 0 {
+			return out, fmt.Errorf("zalo: get-last-seen error %d", code)
+		}
+		// The receipt service may wrap its result in a JSON string.
+		data := responseData(response)
+		if raw, ok := data["data"].(string); ok && raw != "" {
+			var nested map[string]any
+			if decodeJSON([]byte(raw), &nested) != nil || nested == nil {
+				return out, fmt.Errorf("zalo: invalid last-seen data")
+			}
+			if code := responseCode(nested); code != 0 {
+				return out, fmt.Errorf("zalo: get-last-seen result %d", code)
+			}
+			data = responseData(nested)
+		}
+		raw, err := json.Marshal(data)
+		if err != nil {
+			return out, err
+		}
+		entries, err := zalolib.ParseLastSeen(raw)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, entries...)
 	}
-	raw, err := json.Marshal(responseData(response))
-	if err != nil {
-		return nil, err
-	}
-	return zalolib.ParseLastSeen(raw)
+	return out, nil
 }
 
 // stripQuery drops everything after the first '?' so encrypted session

@@ -311,3 +311,34 @@ func TestSnapshotStoredBeforeReceiptLookup(t *testing.T) {
 		t.Fatal(lookups)
 	}
 }
+
+func TestLastSeenUsesActiveConversations(t *testing.T) {
+	s := outboundSession()
+	calls := 0
+	s.do = func(ctx context.Context, r netpolicy.Request) (netpolicy.Response, error) {
+		path, params := outboundParams(t, s, r)
+		var ids map[string][]string
+		if path != "/api/preloadconvers/get-last-seen" || r.Method != "GET" || len(params) != 1 || json.Unmarshal([]byte(firstString(params, "param")), &ids) != nil || ids["oneone"] == nil || ids["group"] == nil {
+			t.Fatal("incorrect receipt payload")
+		}
+		if calls == 0 && (len(ids["oneone"]) != 50 || len(ids["group"]) != 1 || ids["group"][0] != "77") || calls == 1 && (len(ids["oneone"]) != 1 || ids["oneone"][0] != "51" || len(ids["group"]) != 0) {
+			t.Fatal(ids)
+		}
+		calls++
+		if calls == 2 {
+			return outboundReply(t, s, `{"error_code":0,"data":{"status":0,"data":"{\"error_code\":0,\"data\":{\"delivereds\":[{\"msgId\":\"4\",\"threadId\":\"51\",\"seen\":3}]}}"}}`), nil
+		}
+		return outboundReply(t, s, `{"error_code":0,"data":{"delivereds":[{"msgId":"3","threadId":"2","seen":3}]}}`), nil
+	}
+	if _, err := s.GetLastSeen(t.Context()); err != nil || calls != 0 {
+		t.Fatal("request for empty snapshot")
+	}
+	s.receiptThreads = []string{"g77"}
+	for i := 1; i <= 51; i++ {
+		s.receiptThreads = append(s.receiptThreads, strconv.Itoa(i))
+	}
+	got, err := s.GetLastSeen(t.Context())
+	if err != nil || calls != 2 || len(got) != 2 {
+		t.Fatal(got, err, calls)
+	}
+}

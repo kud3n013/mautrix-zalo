@@ -247,10 +247,10 @@ func TestOutboundValidationAndUncertainDelivery(t *testing.T) {
 		calls        int
 	}{
 		{"no completion", `{"finished":false,"fileId":"7"}`, 1},
-		{"no id", `{"finished":true,"url":"https://files.zdn.vn/x"}`, 1},
+		{"no id", `{"finished":true,"url":"https://files.dlfl.vn/x"}`, 1},
 		{"untrusted", `{"finished":true,"fileId":"7","url":"https://other.invalid/x"}`, 1},
-		{"missing message id", `{"finished":true,"fileId":"7","url":"https://files.zdn.vn/x"}`, 2},
-		{"network failure", `{"finished":true,"fileId":"7","url":"https://files.zdn.vn/x"}`, 2},
+		{"missing message id", `{"finished":true,"fileId":"7","url":"https://files.dlfl.vn/x"}`, 2},
+		{"network failure", `{"finished":true,"fileId":"7","url":"https://files.dlfl.vn/x"}`, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := outboundSession()
@@ -314,10 +314,10 @@ func TestOutboundLostControlReplaysOnlyLastChunk(t *testing.T) {
 				if uploads != 2 || time.Since(start) != 30*time.Second {
 					t.Fatal("unexpected upload retry")
 				}
-				return outboundReply(t, s, `{"error_code":1,"data":{"fileId":"81","url":"https://files.zdn.vn/x"}}`), nil
+				return outboundReply(t, s, `{"error_code":1,"data":{"fileId":"81","url":"https://files.dlfl.vn/x"}}`), nil
 			case "/api/message/asyncfile/msg":
 				sends++
-				if p["fileUrl"] != "https://files.zdn.vn/x" || p["imei"] != "test-device" {
+				if p["fileUrl"] != "https://files.dlfl.vn/x" || p["imei"] != "test-device" {
 					t.Fatal("missing replay data")
 				}
 				return outboundReply(t, s, `{"error_code":0,"data":{"msgId":"82"}}`), nil

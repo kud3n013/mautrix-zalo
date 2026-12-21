@@ -186,8 +186,8 @@ func TestNormalizeKeepsMediaWithoutHref(t *testing.T) {
 	if got[6].MediaURL != "https://f.zdn.vn/ok.zip" {
 		t.Errorf("file url = %q", got[6].MediaURL)
 	}
-	if ru.result.MissingMedia != 6 {
-		t.Errorf("MissingMedia = %d, want 6", ru.result.MissingMedia)
+	if ru.result.MissingMedia != 5 {
+		t.Errorf("MissingMedia = %d, want 5", ru.result.MissingMedia)
 	}
 	for _, g := range got {
 		if g.Kind == "unsupported" {
@@ -278,5 +278,21 @@ func TestNormalizeCallNotice(t *testing.T) {
 	}
 	if got[2].Kind != "link" || got[2].MediaURL != "https://example.com" {
 		t.Errorf("link = %+v", got[2])
+	}
+}
+
+func TestPhoneRecoveryDropCounts(t *testing.T) {
+	ru := testRun(newResolver())
+	var seen DropCounts
+	ru.opts.OnProgress = func(p Progress) { seen = p.Drops }
+	rows := ru.normalize(t.Context(), &MessageChunk{Partitions: []Partition{{ID: "oneone/" + nPeer, Messages: []Message{
+		{MsgType: 33}, {MsgType: 36}, {SenderID: nPeer, Timestamp: 21}, {SenderID: nPeer, GlobalID: "42"},
+		{SenderID: nPeer, Timestamp: 22, ClientID: 987, Content: "kept"},
+		{SenderID: nPeer, Timestamp: 23, GlobalID: "123", MsgType: 10, Meta: &MetaData{Attachs: []Attach{{CatID: 0, ID: 1}}}},
+	}}}})
+	ru.progress(Progress{Stage: StageReceiving})
+	ru.summarizeDrops()
+	if seen != (DropCounts{Recalled: 2, NoID: 1, NoTimestamp: 1}) || ru.result.Dropped != 4 || len(ru.result.Warnings) != 0 || len(rows) != 2 || rows[0].MsgID != "987" {
+		t.Fatalf("drops %+v, kept %d, warnings %d", seen, len(rows), len(ru.result.Warnings))
 	}
 }

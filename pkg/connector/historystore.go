@@ -106,10 +106,17 @@ func newHistoryStore(ctx context.Context, db *dbutil.Database) (*historyStore, e
 // Insert counts newly stored messages. A later sync can also recover an
 // attachment or a sticker ID for the same message without replacing its text.
 func (h *historyStore) Insert(ctx context.Context, loginID string, msgs []phonesync.SyncedMessage) (int, error) {
+	return h.insertBatch(ctx, loginID, msgs, nil)
+}
+
+// During recovery, collect only chats with committed inserts. Duplicate rows
+// may refresh attachment URLs but must not reopen an existing timeline.
+func (h *historyStore) insertBatch(ctx context.Context, loginID string, msgs []phonesync.SyncedMessage, changed map[string]bool) (int, error) {
 	if h == nil || len(msgs) == 0 {
 		return 0, nil
 	}
 	added := 0
+	inserted := make(map[string]bool)
 	err := h.db.DoTxn(ctx, nil, func(ctx context.Context) error {
 		for _, m := range msgs {
 			canonical, err := canonicalMessageID(ctx, h.db, loginID, m.ThreadID, m.SenderID, m.CliMsgID, m.MsgID)
@@ -132,6 +139,9 @@ func (h *historyStore) Insert(ctx context.Context, loginID string, msgs []phones
 			}
 			if n > 0 {
 				added += int(n)
+				if changed != nil {
+					inserted[m.ThreadID] = true
+				}
 				continue
 			}
 			if err := h.refreshAttachment(ctx, loginID, m); err != nil {
@@ -140,7 +150,13 @@ func (h *historyStore) Insert(ctx context.Context, loginID string, msgs []phones
 		}
 		return nil
 	})
-	return added, err
+	if err != nil {
+		return 0, err
+	}
+	for chat := range inserted {
+		changed[chat] = true
+	}
+	return added, nil
 }
 
 // Do not downgrade known metadata or reassign a message to another sender.

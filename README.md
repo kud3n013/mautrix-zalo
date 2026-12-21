@@ -32,6 +32,7 @@ Media sends are experimental. The connector limits files to 100 MiB and only sup
 Start in one existing Zalo room. Keep the primary phone online and approve each Sync V2 request in Zalo.
 
 - `!zalo sync-phone here` requests all available messages for that room after discovering the phone's conversation index.
+- `!zalo sync-phone recover` in the bridge bot DM with one login requests all available history again. It reports skipped records by reason and queues only chats with newly stored messages. These can include recent activity. Deleted and recalled content stays excluded. Records without an ID, timestamp or verified sender cannot be restored unless the phone supplies the missing data.
 - `!zalo sync-phone report` checks saved history against bridge mappings, samples up to 25 mapped attachments and counts pending deliveries. It makes no edits.
 - `!zalo sync-phone` resumes from the last completed transfer, overlapping the boundary millisecond. `!zalo sync-phone full` requests all available direct and group history again, including unchanged chats. Use `!zalo sync-phone cancel` to stop a transfer.
 - Incoming live attachments and stickers stay queued across restarts if the bridge encounters a temporary download or Matrix upload error. Retries start after 15 seconds and back off to five minutes. Expired links and unsupported content still use the usual preview or notice. Playback failures on the receiving device happen after delivery and do not trigger a resend.

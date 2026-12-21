@@ -137,7 +137,7 @@ func (c *ZaloClient) startPhoneSync(reason, onlyThread string, reply func(string
 			c.phoneSync.cancel = nil
 			c.phoneSync.mu.Unlock()
 		}()
-		c.runPhoneSync(ctx, session, reply, reason == "full" || onlyThread != "", onlyThread)
+		c.runPhoneSync(ctx, session, reply, reason, onlyThread)
 	}()
 	return nil
 }
@@ -153,7 +153,9 @@ func (c *ZaloClient) CancelPhoneSync() bool {
 	return true
 }
 
-func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession, reply func(string), full bool, onlyThread string) {
+func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession, reply func(string), reason, onlyThread string) {
+	full := reason == "full" || onlyThread != ""
+	recovery := reason == "recover"
 	log := zerolog.Ctx(ctx)
 	identity, err := c.syncIdentity(ctx)
 	if err != nil {
@@ -191,6 +193,11 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 	loginID := c.loginID()
 	touched := map[string]phoneSyncThread{}
 	var touchedMu sync.Mutex
+	var changed map[string]bool
+	if recovery {
+		changed = make(map[string]bool)
+	}
+	added := 0
 	lastStage := phonesync.Stage(-1)
 	lastReceivingNotice := time.Time{}
 	result, err := runner.Run(ctx, phonesync.Options{
@@ -201,7 +208,7 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 		FirstResponseTimeout: 3 * time.Minute,
 		ConfirmTimeout:       5 * time.Minute,
 		Since: func(threadID string) int64 {
-			if full {
+			if full || recovery {
 				return 0
 			}
 			return store.completedThrough(ctx, loginID, threadID)
@@ -224,7 +231,12 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 			case phonesync.StageReceiving:
 				if first || time.Since(lastReceivingNotice) > 2*time.Minute {
 					lastReceivingNotice = time.Now()
-					reply(fmt.Sprintf("📥 Received %d messages so far…", p.Messages))
+					text := fmt.Sprintf("📥 Received %d messages so far…", p.Messages)
+					if recovery {
+						text += fmt.Sprintf(" %d newly stored.", added) + phoneDropSummary(p.Drops)
+						log.Info().Int("received", p.Messages).Int("inserted", added).Interface("drops", p.Drops).Msg("Phone recovery progress")
+					}
+					reply(text)
 				}
 			}
 		},
@@ -232,10 +244,13 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 			if store == nil {
 				return errors.New("phone history store is not available")
 			}
-			if _, err := store.Insert(ctx, loginID, msgs); err != nil {
+			touchedMu.Lock()
+			defer touchedMu.Unlock()
+			n, err := store.insertBatch(ctx, loginID, msgs, changed)
+			if err != nil {
 				return fmt.Errorf("store phone history: %w", err)
 			}
-			touchedMu.Lock()
+			added += n
 			for _, m := range msgs {
 				thread := touched[m.ThreadID]
 				if m.Timestamp > thread.newest {
@@ -244,12 +259,12 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 				thread.isGroup = thread.isGroup || m.IsGroup
 				touched[m.ThreadID] = thread
 			}
-			touchedMu.Unlock()
 			return nil
 		},
 	})
 	receivedChats := len(touched)
-	if err == nil && result.Dropped == 0 && len(result.Warnings) == 0 {
+	// Recall and deletion markers have no message body to retry.
+	if err == nil && result.Dropped == result.Drops.Recalled && len(result.Warnings) == 0 {
 		if saveErr := store.recordCompleted(ctx, loginID, touched); saveErr != nil {
 			result.Warnings = append(result.Warnings, "progress was not recorded")
 		}
@@ -266,10 +281,23 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 			result.Warnings = append(result.Warnings, "some stored conversations could not be scheduled")
 		}
 	}
+	if recovery {
+		for chat := range touched {
+			if !changed[chat] {
+				delete(touched, chat)
+			}
+		}
+	}
+	if result != nil {
+		log.Info().Int("inserted", added).Int("scheduled_candidates", len(touched)).Interface("drops", result.Drops).Int("missing_links", result.MissingMedia).Msg("Phone transfer counts")
+	}
 	scheduled := c.scheduleHistoryBackfill(ctx, touched)
 	switch {
 	case err == nil:
 		msg := fmt.Sprintf("Phone transfer received %d messages from %d chats.", result.Messages, receivedChats)
+		if recovery {
+			msg += fmt.Sprintf(" Saved %d new records. These can include recent messages.", added)
+		}
 		if scheduled > 0 {
 			msg += fmt.Sprintf(" Queued %d chats for history import.", scheduled)
 		}
@@ -279,24 +307,22 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 		if onlyThread != "" && result.Conversations == 0 {
 			msg += " The phone index did not match this chat. No message history was requested."
 		}
-		if n := result.Drops.UnroutableConversations; n > 0 {
-			msg += fmt.Sprintf(" Could not match %d conversations in the phone index.", n)
-		}
-		if dropped := result.Dropped - result.Drops.UnroutableConversations; dropped > 0 {
-			msg += fmt.Sprintf(" %d messages could not be matched to a chat and were skipped.", dropped)
-		}
+		msg += phoneDropSummary(result.Drops)
 		if n := len(result.Warnings); n > 0 {
 			msg += fmt.Sprintf(" %d transfer warnings. Some history may be missing. Run `sync-phone report` to check stored history.", n)
 		}
 		reply(msg)
-		log.Info().Int("messages", result.Messages).Int("chats", len(touched)).Int("dropped", result.Dropped).Int("warnings", len(result.Warnings)).Msg("Phone sync finished")
+		log.Info().Int("messages", result.Messages).Int("chats", receivedChats).Int("dropped", result.Dropped).Int("warnings", len(result.Warnings)).Msg("Phone sync finished")
 	case errors.Is(err, context.Canceled):
 		reply("Phone sync cancelled.")
 	default:
 		log.Warn().Err(err).Int("messages", resultMessages(result)).Msg("Phone sync failed")
 		text := "⚠️ Phone sync stopped: " + userFacingSyncError(err)
 		if n := resultMessages(result); n > 0 {
-			text += fmt.Sprintf(" %d messages were saved before it stopped and are being added to your chats.", n)
+			text += fmt.Sprintf(" Received %d messages before it stopped. Stored %d new records and queued %d chats.", n, added, scheduled)
+		}
+		if result != nil {
+			text += phoneDropSummary(result.Drops)
 		}
 		text += " Send `sync-phone` to try again."
 		reply(text)
@@ -315,6 +341,28 @@ func (c *ZaloClient) includeStoredThreads(ctx context.Context, touched map[strin
 		touched[id] = thread
 	}
 	return nil
+}
+
+// Only counts belong in the management room and diagnostic logs.
+func phoneDropSummary(d phonesync.DropCounts) string {
+	var out strings.Builder
+	for _, item := range []struct {
+		n     int
+		label string
+	}{
+		{d.Recalled, "recall or deletion records"},
+		{d.NoID, "messages missing an ID"},
+		{d.NoTimestamp, "messages missing a timestamp"},
+		{d.UnresolvedThread, "messages with an unresolved chat"},
+		{d.UnresolvedSender, "messages with an unresolved sender"},
+		{d.UnknownSender, "messages with an unknown sender"},
+		{d.UnroutableConversations, "unmatched conversations"},
+	} {
+		if item.n > 0 {
+			fmt.Fprintf(&out, " Skipped %d %s.", item.n, item.label)
+		}
+	}
+	return out.String()
 }
 
 func resultMessages(r *phonesync.Result) int {
@@ -447,8 +495,8 @@ var phoneSyncCommand = &commands.FullHandler{
 	Aliases: []string{"phone-sync", "sync-history"},
 	Help: commands.HelpMeta{
 		Section:     commands.HelpSectionAuth,
-		Description: "Load your Zalo message history from your phone. Approve the request in Zalo on the phone. Use `here` in a bridged room for that chat only, `full` to request all available history again, `report` to inspect stored history, or `cancel` to stop.",
-		Args:        "[here|full|report|cancel]",
+		Description: "Load your Zalo message history from your phone. Approve the request in Zalo on the phone. Use `here` in a bridged room for that chat only, `full` to request all available history again, `recover` to recheck skipped records and queue only changed chats, `report` to inspect stored history, or `cancel` to stop.",
+		Args:        "[here|full|recover|report|cancel]",
 	},
 	RequiresLogin: true,
 	Func: func(ce *commands.Event) {
@@ -463,7 +511,7 @@ var phoneSyncCommand = &commands.FullHandler{
 			return
 		}
 		if len(ce.Args) > 1 {
-			ce.Reply("Usage: sync-phone [here|full|report|cancel]")
+			ce.Reply("Usage: sync-phone [here|full|recover|report|cancel]")
 			return
 		}
 		if len(ce.Args) > 0 && strings.EqualFold(ce.Args[0], "cancel") {
@@ -484,6 +532,12 @@ var phoneSyncCommand = &commands.FullHandler{
 					return
 				}
 				reason, onlyThread = "here", string(portal.ID)
+			case "recover":
+				if ce.Sudo || ce.OrigRoomID == "" || ce.OrigRoomID != ce.User.ManagementRoom || len(ce.User.GetUserLoginIDs()) != 1 {
+					ce.Reply("Use recovery in the bridge bot DM with exactly one Zalo login.")
+					return
+				}
+				reason = "recover"
 			case "full":
 				reason = "full"
 			case "report":
@@ -495,7 +549,7 @@ var phoneSyncCommand = &commands.FullHandler{
 				}
 				return
 			default:
-				ce.Reply("Usage: sync-phone [here|full|report|cancel]")
+				ce.Reply("Usage: sync-phone [here|full|recover|report|cancel]")
 				return
 			}
 		}

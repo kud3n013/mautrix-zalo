@@ -83,6 +83,7 @@ const (
 
 // Progress is one progress report.
 type Progress struct {
+	Drops         DropCounts
 	Stage         Stage
 	Conversations int
 	Messages      int
@@ -161,7 +162,7 @@ type Result struct {
 	// Dropped is the total of every counter in Drops.
 	Dropped int
 	Drops   DropCounts
-	// MissingMedia counts kept media rows whose download URL was empty.
+	// MissingMedia counts kept media without a URL or usable sticker identity.
 	MissingMedia int
 	Warnings     []string
 }
@@ -351,6 +352,7 @@ func (r *Runner) Run(ctx context.Context, opts Options) (*Result, error) {
 
 func (ru *run) progress(p Progress) {
 	if ru.opts.OnProgress != nil {
+		p.Drops = ru.result.Drops
 		ru.opts.OnProgress(p)
 	}
 }
@@ -1068,7 +1070,8 @@ func (ru *run) normalize(ctx context.Context, chunk *MessageChunk) []SyncedMessa
 				ru.countDrop(reason, 1)
 				continue
 			}
-			if msg.MediaMissing {
+			// Stickers use their catalog ID and normally have no URL.
+			if msg.MediaMissing && !(msg.Kind == "sticker" && msg.StickerID > 0 && msg.StickerCatID >= 0) {
 				ru.result.MissingMedia++
 			}
 			out = append(out, msg)
@@ -1081,16 +1084,16 @@ func (ru *run) normalize(ctx context.Context, chunk *MessageChunk) []SyncedMessa
 // numeric peer or group id). It returns a drop reason instead of guessing a
 // sender it cannot map.
 func (ru *run) normalizeMessage(m Message, localID string, group bool) (SyncedMessage, dropReason) {
+	if m.MsgType == 36 || m.MsgType == 33 {
+		// Recalls and deletions have no content to backfill.
+		return SyncedMessage{}, dropRecalled
+	}
 	msgID := strings.TrimSpace(m.GlobalID)
 	if msgID == "" || msgID == "0" || strings.HasPrefix(msgID, "-") {
 		if m.ClientID == 0 {
 			return SyncedMessage{}, dropNoID
 		}
 		msgID = strconv.FormatUint(m.ClientID, 10)
-	}
-	if m.MsgType == 36 || m.MsgType == 33 {
-		// Recalls and deletions have no content to backfill.
-		return SyncedMessage{}, dropRecalled
 	}
 	rawSender := strings.TrimSpace(m.SenderID)
 	sender := ru.local(rawSender)

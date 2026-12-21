@@ -419,6 +419,22 @@ type mediaUploader interface {
 	UploadMedia(ctx context.Context, roomID id.RoomID, data []byte, fileName, mimeType string) (id.ContentURIString, *event.EncryptedFileInfo, error)
 }
 
+// ASIntent returns mutually exclusive media references. For encrypted rooms
+// the MXC and the decryption metadata must stay together in file.
+func uploadAttachment(ctx context.Context, up mediaUploader, roomID id.RoomID, data []byte, name, mimeType string) (id.ContentURIString, *event.EncryptedFileInfo, error) {
+	uri, file, err := up.UploadMedia(ctx, roomID, data, name, mimeType)
+	if err != nil {
+		return "", nil, err
+	}
+	if file != nil && file.URL != "" {
+		return "", file, nil
+	}
+	if file == nil && uri != "" {
+		return uri, nil, nil
+	}
+	return "", nil, errors.New("Matrix upload returned no usable media reference")
+}
+
 // mediaFetcher downloads one Zalo media URL and returns the bytes and the
 // server's content type (may be empty).
 type mediaFetcher func(ctx context.Context, rawURL string) ([]byte, string, error)
@@ -604,11 +620,9 @@ func convertLiveMedia(ctx context.Context, up mediaUploader, roomID id.RoomID, m
 		return noticePart(label + " was not bridged: download from Zalo failed")
 	}
 	fileName := liveMediaFileName(msg, mimeType)
-	mxc, file, err := up.UploadMedia(ctx, roomID, data, fileName, mimeType)
-	if err != nil || mxc == "" {
-		if err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Str("wire_type", msg.WireType).Msg("Failed to upload Zalo media to Matrix")
-		}
+	mxc, file, err := uploadAttachment(ctx, up, roomID, data, fileName, mimeType)
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Str("wire_type", msg.WireType).Msg("Failed to upload Zalo media to Matrix")
 		return noticePart(label + " was not bridged: Matrix upload failed")
 	}
 	content := &event.MessageEventContent{
@@ -617,12 +631,7 @@ func convertLiveMedia(ctx context.Context, up mediaUploader, roomID id.RoomID, m
 		FileName: fileName,
 		Info:     &event.FileInfo{MimeType: mimeType, Size: len(data)},
 	}
-	if file != nil {
-		file.URL = mxc
-		content.File = file
-	} else {
-		content.URL = mxc
-	}
+	content.URL, content.File = mxc, file
 	if msg.Kind == zalolib.LiveKindVoice {
 		content.MSC1767Audio = &event.MSC1767Audio{}
 		content.MSC3245Voice = &event.MSC3245Voice{}

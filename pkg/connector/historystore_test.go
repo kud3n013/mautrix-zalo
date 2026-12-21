@@ -361,7 +361,7 @@ type historyUploadBot struct {
 
 func (b *historyUploadBot) UploadMedia(_ context.Context, room id.RoomID, data []byte, name, mime string) (id.ContentURIString, *event.EncryptedFileInfo, error) {
 	b.rooms = append(b.rooms, room)
-	return "mxc://example.org/encrypted", &event.EncryptedFileInfo{}, nil
+	return "", &event.EncryptedFileInfo{URL: "mxc://example.org/encrypted"}, nil
 }
 
 func TestHistoryBackfillUsesEncryptedRoomUploadsInBothDirections(t *testing.T) {

@@ -135,3 +135,27 @@ func TestStickerPreservesIdentityAndDimensions(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveEncryptedRoomUpload(t *testing.T) {
+	// ASIntent.doUploadReq puts the MXC inside file and clears the plain URL.
+	for _, tc := range []struct {
+		kind zalolib.LiveKind
+		mime string
+		want event.MessageType
+	}{
+		{zalolib.LiveKindSticker, "image/webp", ""},
+		{zalolib.LiveKindPhoto, "image/jpeg", event.MsgImage},
+		{zalolib.LiveKindFile, "text/plain", event.MsgFile},
+		{zalolib.LiveKindVideo, "video/mp4", event.MsgVideo},
+		{zalolib.LiveKindVoice, "audio/mp4", event.MsgAudio},
+	} {
+		msg := zalolib.LiveMessage{Kind: tc.kind, Media: &zalolib.LiveMedia{URL: "https://cdn.zdn.vn/test"}}
+		if tc.kind == zalolib.LiveKindSticker {
+			msg = liveSticker(0, 7)
+		}
+		part := convertLivePart(t.Context(), &historyUploadBot{}, "!r:test", msg, fakeFetch(webpBytes, tc.mime, nil, nil))
+		if part.Content.MsgType != tc.want || part.Content.URL != "" || part.Content.File == nil || part.Content.File.URL != "mxc://example.org/encrypted" || (tc.kind == zalolib.LiveKindSticker) != (part.Type == event.EventSticker) {
+			t.Fatalf("incorrect encrypted attachment for %s: %v %v", tc.kind, part.Type, part.Content.MsgType)
+		}
+	}
+}

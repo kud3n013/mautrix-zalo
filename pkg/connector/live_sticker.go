@@ -54,11 +54,9 @@ func convertLiveSticker(ctx context.Context, up mediaUploader, roomID id.RoomID,
 	}
 	w, h := stickerDimensions(data)
 	fileName := liveMediaFileName(msg, mimeType)
-	mxc, file, err := up.UploadMedia(ctx, roomID, data, fileName, mimeType)
-	if err != nil || mxc == "" {
-		if err != nil {
-			zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to upload Zalo sticker to Matrix")
-		}
+	mxc, file, err := uploadAttachment(ctx, up, roomID, data, fileName, mimeType)
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to upload Zalo sticker to Matrix")
 		return noticePart(liveStickerLabel + " was not bridged: Matrix upload failed")
 	}
 	content := &event.MessageEventContent{
@@ -67,12 +65,7 @@ func convertLiveSticker(ctx context.Context, up mediaUploader, roomID id.RoomID,
 			BridgedSticker: &event.BridgedSticker{Network: "zalo", ID: fmt.Sprintf("%d:%d", msg.Sticker.CatID, msg.Sticker.ID)},
 		},
 	}
-	if file != nil {
-		file.URL = mxc
-		content.File = file
-	} else {
-		content.URL = mxc
-	}
+	content.URL, content.File = mxc, file
 	return &bridgev2.ConvertedMessagePart{Type: event.EventSticker, Content: content}
 }
 

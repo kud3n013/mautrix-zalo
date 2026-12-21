@@ -111,3 +111,48 @@ func (s *deliveryStore) deferMedia(ctx context.Context, login string, m zalolib.
 	_, err = s.db.Exec(ctx, "UPDATE zalo_inbox SET retry=$4,payload=$5 WHERE login_id=$1 AND chat=$2 AND mid=$3 AND payload=$6", login, m.ConversationID, m.ID(), now+int64(delay), string(data), raw)
 	return err
 }
+
+// A history import has no live inbox entry. Retry only the affected attachment,
+// fetching fresh bytes each time because Matrix encryption mutates the buffer.
+// Keep the notice available to forward imports, which have no retry cursor.
+var errHistoryTransfer = errors.New("zalo: temporary attachment transfer failure")
+
+// Cap extra sleep across a page so a large catch-up during an outage
+// does not add ten seconds per attachment to the portal queue.
+type historyPage struct {
+	queued bool
+	waited time.Duration
+}
+
+func (p *historyPage) transfer(ctx context.Context, up mediaUploader, room id.RoomID, row historyRow, fetch mediaFetcher) (*bridgev2.ConvertedMessagePart, error) {
+	kind := zalolib.LiveKind(row.Kind)
+	if up == nil || fetch == nil || (!kind.IsMedia() && kind != zalolib.LiveKindSticker) {
+		return convertHistoryRow(ctx, up, room, row, fetch), nil
+	}
+	var part *bridgev2.ConvertedMessagePart
+	for _, delay := range [...]time.Duration{0, 2 * time.Second, 8 * time.Second} {
+		if delay > 0 {
+			if p.waited+delay > 20*time.Second {
+				break
+			}
+			p.waited += delay
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		q := queuedTransfer{up: up, fetch: fetch}
+		part = convertHistoryRow(ctx, &q, room, row, q.download)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if q.pending == nil {
+			return part, nil
+		}
+	}
+	return part, errHistoryTransfer
+}

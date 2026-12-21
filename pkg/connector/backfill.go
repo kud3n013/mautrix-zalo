@@ -92,8 +92,9 @@ func (c *ZaloClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 		if len(rows) > limit {
 			rows = rows[len(rows)-limit:]
 		}
+		page := &historyPage{}
 		for i := range rows {
-			msg, err := c.historyBackfillMessage(ctx, params.Portal, rows[i])
+			msg, err := c.historyBackfillMessage(ctx, params.Portal, rows[i], page)
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -166,8 +167,9 @@ func (c *ZaloClient) fetchCatchup(ctx context.Context, store *historyStore, port
 		return nil, err
 	}
 	resp := &bridgev2.FetchMessagesResponse{Forward: true, AggressiveDeduplication: true}
+	page := &historyPage{}
 	for _, row := range rows {
-		msg, err := c.historyBackfillMessage(ctx, portal, row)
+		msg, err := c.historyBackfillMessage(ctx, portal, row, page)
 		if err != nil {
 			return nil, fmt.Errorf("convert phone catch-up: %w", err)
 		}
@@ -219,8 +221,20 @@ func (c *ZaloClient) fetchOlder(ctx context.Context, store *historyStore, loginI
 		return nil, err
 	}
 	converted := make([]*bridgev2.BackfillMessage, 0, len(rows))
-	for _, row := range rows {
-		msg, err := c.historyBackfillMessage(ctx, params.Portal, row)
+	page := &historyPage{queued: params.Task != nil}
+	// Work backwards from the cursor. Only commit the contiguous newer
+	// suffix if a queued transfer fails, leaving the failed row on the next page.
+	for i := len(rows) - 1; i >= 0; i-- {
+		row := rows[i]
+		msg, err := c.historyBackfillMessage(ctx, params.Portal, row, page)
+		if errors.Is(err, errHistoryTransfer) {
+			if len(converted) == 0 {
+				return nil, err
+			}
+			rows = rows[i+1:]
+			more = true
+			break
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -232,6 +246,7 @@ func (c *ZaloClient) fetchOlder(ctx context.Context, store *historyStore, loginI
 			converted = append(converted, msg)
 		}
 	}
+	slices.Reverse(converted)
 	resp := &bridgev2.FetchMessagesResponse{Messages: converted, HasMore: more, Forward: false, AggressiveDeduplication: true}
 	if len(rows) > 0 {
 		resp.Cursor = networkid.PaginationCursor(historyCursor(rows[0].Timestamp, rows[0].MsgID))
@@ -279,7 +294,7 @@ func (c *ZaloClient) backfillMessage(chatID networkid.PortalID, msg RemoteMessag
 	}, nil
 }
 
-func (c *ZaloClient) historyBackfillMessage(ctx context.Context, portal *bridgev2.Portal, row historyRow) (*bridgev2.BackfillMessage, error) {
+func (c *ZaloClient) historyBackfillMessage(ctx context.Context, portal *bridgev2.Portal, row historyRow, page *historyPage) (*bridgev2.BackfillMessage, error) {
 	if row.MsgID == "" || row.Timestamp <= 0 {
 		return nil, fmt.Errorf("zalo: phone history message is missing an id or timestamp")
 	}
@@ -314,7 +329,10 @@ func (c *ZaloClient) historyBackfillMessage(ctx context.Context, portal *bridgev
 			return nil, err
 		}
 	}
-	part := convertHistoryRow(ctx, up, portalRoomID(portal), row, c.mediaFetch(row.StickerCatID, row.StickerID))
+	part, err := page.transfer(ctx, up, portalRoomID(portal), row, c.mediaFetch(row.StickerCatID, row.StickerID))
+	if err != nil && (page.queued || !errors.Is(err, errHistoryTransfer)) {
+		return nil, err
+	}
 	sentAt := unixMillis(row.Timestamp)
 	return &bridgev2.BackfillMessage{
 		ConvertedMessage: &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}},

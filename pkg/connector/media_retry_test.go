@@ -55,7 +55,7 @@ func TestQueuedMediaAcrossRestart(t *testing.T) {
 	if retry.Media.URL != m.Media.URL || retry.ID() != m.ID() {
 		t.Fatal("lost original attachment")
 	}
-	history, err := c.historyBackfillMessage(ctx, nil, historyRow{Timestamp: 12345, ChatID: "g11", MsgID: "90", SenderID: "2", Kind: string(m.Kind)})
+	history, err := c.historyBackfillMessage(ctx, nil, historyRow{Timestamp: 12345, ChatID: "g11", MsgID: "90", SenderID: "2", Kind: string(m.Kind)}, &historyPage{})
 	if err != nil || history != nil {
 		t.Fatal("phone import claimed pending video", err)
 	}

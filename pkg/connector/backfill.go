@@ -648,17 +648,22 @@ func convertLiveMedia(ctx context.Context, up mediaUploader, roomID id.RoomID, m
 	if media.URL != "" {
 		data, contentType, err = fetch(ctx, media.URL)
 	}
-	if canPreview && ctx.Err() == nil && (err != nil || len(data) == 0 || !strings.HasPrefix(liveMediaMIME(msg, contentType), "image/")) {
+	if canPreview && ctx.Err() == nil && (err != nil || len(data) == 0 || !strings.HasPrefix(liveMediaMIME(msg, contentType, data), "image/")) {
 		media.URL = media.ThumbURL
 		data, contentType, err = fetch(ctx, media.URL)
-		if err == nil && !strings.HasPrefix(liveMediaMIME(msg, contentType), "image/") {
+		if err == nil && !strings.HasPrefix(liveMediaMIME(msg, contentType, data), "image/") {
 			return noLink
 		}
 	}
-	mimeType := liveMediaMIME(msg, contentType)
+	mimeType := liveMediaMIME(msg, contentType, data)
 	if err != nil || len(data) == 0 || !mediaTypeMatches(msg.Kind, mimeType) {
 		zerolog.Ctx(ctx).Warn().Str("wire_type", msg.WireType).Msg("Failed to download Zalo media")
 		return noticePart(label + " was not bridged: download from Zalo failed")
+	}
+	// Encryption may overwrite data during upload. Inspect the plaintext first.
+	info := &event.FileInfo{MimeType: mimeType, Size: len(data)}
+	if strings.HasPrefix(mimeType, "image/") {
+		info.Width, info.Height = imageDimensions(data)
 	}
 	fileName := liveMediaFileName(msg, mimeType)
 	mxc, file, err := uploadAttachment(ctx, up, roomID, data, fileName, mimeType)
@@ -670,7 +675,7 @@ func convertLiveMedia(ctx context.Context, up mediaUploader, roomID id.RoomID, m
 		MsgType:  liveMediaMsgType(msg.Kind, mimeType),
 		Body:     fileName,
 		FileName: fileName,
-		Info:     &event.FileInfo{MimeType: mimeType, Size: len(data)},
+		Info:     info,
 	}
 	content.URL, content.File = mxc, file
 	if msg.Kind == zalolib.LiveKindVoice {
@@ -730,17 +735,28 @@ var liveDefaultMIME = map[zalolib.LiveKind]string{
 	zalolib.LiveKindFile:   "application/octet-stream",
 }
 
-// liveMediaMIME prefers the server's content type, then the file extension,
-// then a per-kind default.
-func liveMediaMIME(msg zalolib.LiveMessage, contentType string) string {
+// Zalo may label a JPEG image/jpg or return generic binary data. Inspect
+// photos before choosing the filename, then fall back to CDN metadata.
+func liveMediaMIME(msg zalolib.LiveMessage, contentType string, data []byte) string {
+	if msg.Kind == zalolib.LiveKindPhoto || msg.Kind == zalolib.LiveKindDoodle {
+		if detected := sniffImageMIME(data); detected != "application/octet-stream" {
+			return detected
+		}
+	}
 	if mediaType, _, err := mime.ParseMediaType(contentType); err == nil && mediaType != "" && mediaType != "application/octet-stream" {
+		if mediaType == "image/jpg" {
+			return "image/jpeg"
+		}
 		return mediaType
 	}
 	ext := ""
 	if msg.Media != nil {
 		if msg.Media.FileExt != "" {
 			ext = "." + strings.TrimPrefix(strings.ToLower(msg.Media.FileExt), ".")
-		} else if u, err := url.Parse(msg.Media.URL); err == nil {
+		} else if msg.Kind == zalolib.LiveKindFile {
+			ext = strings.ToLower(path.Ext(strings.TrimSpace(msg.Media.Title)))
+		}
+		if u, err := url.Parse(msg.Media.URL); ext == "" && err == nil {
 			ext = strings.ToLower(path.Ext(u.Path))
 		}
 	}

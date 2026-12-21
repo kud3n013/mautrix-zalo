@@ -38,7 +38,10 @@ import (
 // bundle SHA256 434193af19766fb1fb8fe796898b856241bbbf2f92f2088b98c51ac29404eea0.
 // Use the HD photo_original endpoint and ordinary asyncfile for other files.
 // The fresh voice and video message contracts aren't established.
-const uploadChunkSize = 256000
+// Use the PC uploader's 1 MiB chunks (ctdozlite/src/chat.rs,
+// send_attachment_ext). The legacy photo endpoint rejected the web
+// default of 256000 bytes with code 112 on multi-chunk photos.
+const uploadChunkSize = 1 << 20
 
 type mediaUpload struct {
 	session                           *liveSession
@@ -173,7 +176,7 @@ func (u *mediaUpload) upload(ctx context.Context) (RemoteMessage, error) {
 	checksum := md5.New() // Zalo file metadata, not an authenticity check.
 	ctrl, cancel := u.session.uploads.listen()
 	defer cancel()
-	chunk := make([]byte, uploadChunkSize)
+	chunk := make([]byte, min(u.size, uploadChunkSize))
 	var d map[string]any
 	for i := int64(1); i <= count; i++ {
 		offset := (i - 1) * uploadChunkSize
@@ -341,8 +344,11 @@ func (u *mediaUpload) postChunk(ctx context.Context, endpoint string, index, cou
 	if err != nil {
 		return nil, 0, err
 	}
-	if data == nil || (code != 0 && code != 1) {
-		return nil, 0, fmt.Errorf("zalo: chunk rejected (%d)", code)
+	if code != 0 && code != 1 {
+		return nil, 0, fmt.Errorf("%w (code %d)", errChunkRejected, code)
+	}
+	if data == nil {
+		return nil, 0, errors.New("zalo: missing chunk response")
 	}
 	return data, code, nil
 }

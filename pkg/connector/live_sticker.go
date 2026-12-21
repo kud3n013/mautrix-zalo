@@ -52,7 +52,7 @@ func convertLiveSticker(ctx context.Context, up mediaUploader, roomID id.RoomID,
 		zerolog.Ctx(ctx).Warn().Msg("Zalo sticker image is not an image")
 		return noticePart(liveStickerLabel + " was not bridged: Zalo did not return an image")
 	}
-	w, h := stickerDimensions(data)
+	w, h := imageDimensions(data)
 	fileName := liveMediaFileName(msg, mimeType)
 	mxc, file, err := uploadAttachment(ctx, up, roomID, data, fileName, mimeType)
 	if err != nil {
@@ -69,9 +69,9 @@ func convertLiveSticker(ctx context.Context, up mediaUploader, roomID id.RoomID,
 	return &bridgev2.ConvertedMessagePart{Type: event.EventSticker, Content: content}
 }
 
-// Read only the size, without decompressing potentially large sticker images.
+// Read only the size, without decompressing potentially large images.
 // WebP uses VP8 frames, lossless VP8L frames or an extended VP8X canvas.
-func stickerDimensions(data []byte) (int, int) {
+func imageDimensions(data []byte) (int, int) {
 	if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
 		return cfg.Width, cfg.Height
 	}

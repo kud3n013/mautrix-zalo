@@ -3,8 +3,11 @@
 package connector
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/jpeg"
 	"strings"
 	"testing"
 
@@ -169,5 +172,24 @@ func TestLivePhotoFallsBackToTrustedThumbnail(t *testing.T) {
 				t.Fatalf("part = %s %q uploads %d fetched %d", part.Content.MsgType, part.Content.Body, up.calls, len(fetched))
 			}
 		})
+	}
+}
+
+func TestAttachmentMetadata(t *testing.T) {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 9, 13)), nil); err != nil {
+		t.Fatal(err)
+	}
+	row := historyRow{Kind: "photo", MediaURL: "https://photo.zdn.vn/photo"}
+	for _, mime := range []string{"image/jpg", "application/octet-stream", "image/png"} {
+		c := convertHistoryRow(t.Context(), &historyUploadBot{}, "!r:test", row, fakeFetch(buf.Bytes(), mime, nil, nil)).Content
+		if c.File == nil || c.Info == nil || c.Info.MimeType != "image/jpeg" || c.Info.Width != 9 || c.Info.Height != 13 || !strings.HasSuffix(c.FileName, ".jpg") {
+			t.Fatalf("photo metadata %+v", c.Info)
+		}
+	}
+	msg := zalolib.LiveMessage{Kind: zalolib.LiveKindFile, Media: &zalolib.LiveMedia{Title: "Report.PDF", URL: "https://files.zdn.vn/download.bin"}}
+	c := convertLivePart(t.Context(), &fakeUploader{}, "!r:test", msg, fakeFetch([]byte("%PDF-1.7"), "application/octet-stream", nil, nil)).Content
+	if c.MsgType != event.MsgFile || c.FileName != "Report.PDF" || c.Info.MimeType != "application/pdf" {
+		t.Fatalf("file metadata %+v", c.Info)
 	}
 }

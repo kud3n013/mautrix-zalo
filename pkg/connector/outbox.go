@@ -57,9 +57,11 @@ type identifiedTextSender interface {
 }
 
 var (
-	errUploadOffline = errors.New("zalo: upload unavailable before delivery")
-	errSendPending   = bridgev2.WrapErrorInStatus(errors.New("Zalo message queued for retry")).WithStatus(event.MessageStatusPending).WithErrorAsMessage()
-	errSendUnknown   = bridgev2.WrapErrorInStatus(errors.New("Zalo delivery unconfirmed. Check the conversation before resending.")).WithStatus(event.MessageStatusFail).WithIsCertain(false).WithErrorAsMessage()
+	errChunkRejected  = errors.New("zalo: chunk rejected")
+	errUploadRejected = bridgev2.WrapErrorInStatus(errors.New("Zalo rejected the attachment upload. No message was sent.")).WithStatus(event.MessageStatusFail).WithIsCertain(true).WithErrorAsMessage()
+	errUploadOffline  = errors.New("zalo: upload unavailable before delivery")
+	errSendPending    = bridgev2.WrapErrorInStatus(errors.New("Zalo message queued for retry")).WithStatus(event.MessageStatusPending).WithErrorAsMessage()
+	errSendUnknown    = bridgev2.WrapErrorInStatus(errors.New("Zalo delivery unconfirmed. Check the conversation before resending.")).WithStatus(event.MessageStatusFail).WithIsCertain(false).WithErrorAsMessage()
 )
 
 // Keep concurrent uploads in one chat from stalling unrelated recipients.
@@ -117,6 +119,9 @@ func (c *ZaloClient) submit(ctx context.Context, sender identifiedTextSender, j 
 	if j.remote != "" {
 		return RemoteMessage{ChatID: j.chat, ID: j.remote, TimestampUnixMillis: j.ts}, nil
 	}
+	if j.state == "rejected" {
+		return RemoteMessage{}, errUploadRejected
+	}
 	if j.state != "queued" {
 		return RemoteMessage{}, errSendUnknown
 	}
@@ -140,6 +145,16 @@ func (c *ZaloClient) submit(ctx context.Context, sender identifiedTextSender, j 
 		}
 	}
 	if err != nil {
+		// A refused chunk cannot have reached the publish step. Retain the
+		// event identity for deduplication but discard the attachment keys.
+		if errors.Is(err, errChunkRejected) {
+			_, dbErr := s.db.Exec(context.WithoutCancel(ctx), "UPDATE zalo_outbox SET state='rejected',body='' WHERE login_id=$1 AND mxid=$2 AND state='uncertain'", j.login, j.mxid)
+			if dbErr != nil {
+				return RemoteMessage{}, dbErr
+			}
+			j.state, j.body = "rejected", ""
+			return RemoteMessage{}, errUploadRejected
+		}
 		var dial *net.OpError
 		if (errors.As(err, &dial) && dial.Op == "dial") || errors.Is(err, errUploadOffline) {
 			// A failed TCP connection never submitted the request.
@@ -185,7 +200,7 @@ func (c *ZaloClient) reconcileEcho(ctx context.Context, m zalolib.LiveMessage) (
 	defer lock.Unlock()
 	s := c.connector.delivery
 	var j outgoingJob
-	err := j.scan(s.db.QueryRow(ctx, "SELECT "+sendColumns+" FROM zalo_outbox WHERE login_id=$1 AND chat=$2 AND client_id=$3 AND state<>'queued'", c.login.ID, m.ConversationID, m.CliMsgID))
+	err := j.scan(s.db.QueryRow(ctx, "SELECT "+sendColumns+" FROM zalo_outbox WHERE login_id=$1 AND chat=$2 AND client_id=$3 AND state IN ('uncertain','accepted','done')", c.login.ID, m.ConversationID, m.CliMsgID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -351,6 +366,10 @@ func (c *ZaloClient) retryJob(ctx context.Context, sender identifiedTextSender, 
 	defer lock.Unlock()
 	if j.state == "queued" {
 		_, err = c.submit(ctx, sender, j)
+		if errors.Is(err, errUploadRejected) {
+			c.sendJobStatus(ctx, j, errUploadRejected)
+			return nil
+		}
 		if errors.Is(err, errSendUnknown) {
 			c.sendJobStatus(ctx, j, errSendUnknown)
 		}

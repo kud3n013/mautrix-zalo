@@ -332,3 +332,59 @@ func TestOutboundLostControlReplaysOnlyLastChunk(t *testing.T) {
 		}
 	})
 }
+
+func TestEncryptedPhotoChunkingAndRejection(t *testing.T) {
+	for _, tc := range []struct {
+		size   int
+		reject bool
+	}{{361050, false}, {1048577, false}, {361050, true}} {
+		t.Run(fmt.Sprintf("%d-reject-%t", tc.size, tc.reject), func(t *testing.T) {
+			s := outboundSession()
+			c, _, _ := newTestHistoryClient(t)
+			c.session = s
+			c.connector.delivery = testDelivery(t, ":memory:")
+			data := make([]byte, tc.size)
+			copy(data, testStickerStrip(t))
+			msg := queuedText(43)
+			msg.Content = &event.MessageEventContent{MsgType: event.MsgImage, Body: "photo.png", File: &event.EncryptedFileInfo{URL: "mxc://matrix.test/photo"}}
+			c.connector.Bridge = &bridgev2.Bridge{Bot: outboundMatrix{t: t, file: msg.Content.File, data: data}}
+			chunks := (tc.size + 1048575) / 1048576
+			calls := 0
+			s.do = func(ctx context.Context, r netpolicy.Request) (netpolicy.Response, error) {
+				calls++
+				path, p := outboundParams(t, s, r)
+				if calls <= chunks {
+					if path != "/api/message/photo_original/upload" || number(p["totalChunk"]) != int64(chunks) || number(p["chunkId"]) != int64(calls) {
+						t.Fatal("incorrect photo chunk", calls)
+					}
+					if tc.reject {
+						return outboundReply(t, s, `{"error_code":112,"data":null}`), nil
+					}
+					if calls < chunks {
+						return outboundReply(t, s, `{"error_code":0,"data":{"chunkId":1,"finished":0}}`), nil
+					}
+					return outboundReply(t, s, fmt.Sprintf(`{"error_code":0,"data":{"chunkId":%d,"finished":1,"photoId":"17","normalUrl":"https://photo.zdn.vn/p"}}`, calls)), nil
+				}
+				if path != "/api/message/photo_original/send" || tc.reject {
+					t.Fatal("unexpected send")
+				}
+				return outboundReply(t, s, `{"error_code":0,"data":{"msgId":"77"}}`), nil
+			}
+			for range 2 {
+				res, err := c.HandleMatrixMessage(t.Context(), msg)
+				if tc.reject {
+					if !errors.Is(err, errUploadRejected) || calls != 1 || !bridgev2.WrapErrorInStatus(err).IsCertain {
+						t.Fatal("rejection", err, calls)
+					}
+				} else if err != nil || res.DB.ID != "2002/77" || calls != chunks+1 {
+					t.Fatal("send", err, calls)
+				}
+			}
+			var state string
+			var size int
+			if err := c.connector.delivery.db.QueryRow(t.Context(), "SELECT state,length(body) FROM zalo_outbox").Scan(&state, &size); err != nil || size != 0 || (tc.reject && state != "rejected") {
+				t.Fatal(state, size, err)
+			}
+		})
+	}
+}

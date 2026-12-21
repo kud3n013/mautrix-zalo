@@ -159,3 +159,85 @@ func cardText(a Attach) string {
 	}
 	return ""
 }
+
+// Some localized previews use a bracketed label or a literal <> separator.
+// Accept these only when the attachment independently confirms the text.
+func phoneCardPreview(content, params string) string {
+	var card struct {
+		Type      int
+		CustomMsg struct{ Msg struct{ VI, EN string } }
+		Item      struct {
+			DataType int    `json:"data_type"`
+			DataURL  string `json:"data_url"`
+		}
+	}
+	if len(params) > 256<<10 || len(content) > 8192 || json.Unmarshal([]byte(params), &card) != nil {
+		return ""
+	}
+	if card.Type == 34 && card.Item.DataType == 2 && card.Item.DataURL != "" && content == "" {
+		// The phone supplies only a remote resource. Never publish its
+		// signed URL or execute card scripts in the bridge.
+		return "Zalo web card (preview unavailable)"
+	}
+	msg := card.CustomMsg.Msg
+	if content == "" || (content != msg.VI && content != msg.EN) || previewSlot.MatchString(content) {
+		return ""
+	}
+	s := strings.TrimSpace(content)
+	check := strings.ReplaceAll(s, "<>", " ")
+	if strings.HasPrefix(check, "[") {
+		if json.Valid([]byte(check)) || !strings.Contains(check, "]") {
+			return ""
+		}
+		check = strings.TrimPrefix(check, "[")
+	}
+	if previewText(check) == "" {
+		return ""
+	}
+	return s
+}
+
+// Phone activity is historical. Keep coordinates, profile data and
+// expiring friend-request text out of permanent Matrix events.
+func phoneActivity(m Message, a Attach) string {
+	if len(a.Params) > 256<<10 {
+		return ""
+	}
+	switch m.MsgType {
+	case 29:
+		var p struct {
+			Data struct{ BackgroundURL string }
+		}
+		if json.Unmarshal([]byte(a.Params), &p) == nil && p.Data.BackgroundURL != "" {
+			if text := previewText(m.Content); text != "" {
+				return text
+			}
+			return "Chat wallpaper changed"
+		}
+	case 32:
+		var p struct {
+			ID  uint64          `json:"live_location_id"`
+			End json.RawMessage `json:"isEnd"`
+		}
+		if json.Unmarshal([]byte(a.Params), &p) == nil && p.ID != 0 {
+			switch string(p.End) {
+			case "1", "true":
+				return "Live location sharing ended"
+			default:
+				return "Shared a live location"
+			}
+		}
+	case 35:
+		var p struct {
+			UID, Desc string
+			TTL       uint64
+		}
+		if json.Unmarshal([]byte(a.Params), &p) == nil && p.UID != "" && p.Desc != "" && p.Desc == m.Content && p.TTL > 0 && m.Meta != nil && p.TTL == m.Meta.TTL {
+			return "Zalo friend notification (temporary)"
+		}
+		if m.Meta != nil && m.Meta.TTL > 0 {
+			return ""
+		}
+	}
+	return previewText(a.Title, a.Description)
+}

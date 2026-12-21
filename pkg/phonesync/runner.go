@@ -1188,14 +1188,15 @@ func (ru *run) normalizeMessage(m Message, localID string, group bool) (SyncedMe
 			if text == "" {
 				text = cardText(att)
 			}
+			if text == "" && m.MsgType == 24 {
+				text = phoneCardPreview(m.Content, att.Params)
+			}
 			if text != "" {
 				out.Kind, out.Text = "system", text
 			}
 		}
 	case 29, 32, 35:
-		// Sync2 has no known semantic mapping for these codes. Prefer
-		// explicit display fields without interpreting opaque parameters.
-		out.Kind, out.Text = "system", previewText(att.Title, att.Description)
+		out.Kind, out.Text = "system", phoneActivity(m, att)
 		if out.Text == "" {
 			out.Kind, out.Text = "unsupported", fmt.Sprintf("message type %d", m.MsgType)
 		}

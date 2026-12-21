@@ -19,7 +19,7 @@ import (
 // Matrix owns the temporary file. The sender consumes it before the download
 // callback returns, including encrypted attachments decrypted by bridgev2.
 type matrixMediaSender interface {
-	SendMedia(context.Context, zalolib.SendRequest, io.ReaderAt, int64) (RemoteMessage, error)
+	sendMedia(context.Context, zalolib.SendRequest, io.ReaderAt, int64, mediaPublishHook) (RemoteMessage, error)
 }
 
 func (c *ZaloClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.MatrixMessage) (*bridgev2.MatrixMessageResponse, error) {
@@ -147,7 +147,7 @@ func (c *ZaloClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.
 	return c.session.MarkRead(ctx, string(msg.Portal.ID), messageID)
 }
 
-func (c *ZaloClient) sendAttachment(ctx context.Context, content *event.MessageEventContent, chat, clientID string) (sent RemoteMessage, err error) {
+func (c *ZaloClient) sendAttachment(ctx context.Context, content *event.MessageEventContent, chat, clientID string, publish mediaPublishHook) (sent RemoteMessage, err error) {
 	media, ok := c.session.(matrixMediaSender)
 	if !ok || c.connector == nil || c.connector.Bridge == nil || c.connector.Bridge.Bot == nil {
 		return RemoteMessage{}, ErrNotImplemented
@@ -163,7 +163,7 @@ func (c *ZaloClient) sendAttachment(ctx context.Context, content *event.MessageE
 			return statErr
 		}
 		var sendErr error
-		sent, sendErr = media.SendMedia(ctx, request, file, stat.Size())
+		sent, sendErr = media.sendMedia(ctx, request, file, stat.Size(), publish)
 		return sendErr
 	})
 	return

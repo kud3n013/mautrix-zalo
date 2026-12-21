@@ -38,7 +38,7 @@ func testClip(t *testing.T, name string, args ...string) *os.File {
 func TestVideoPlayback(t *testing.T) {
 	f := testClip(t, "video.mp4", "-v", "error", "-f", "lavfi", "-i", "color=s=160x90:r=10:d=1", "-c:v", "libx264", "-threads", "1")
 	stat, _ := f.Stat()
-	for _, tc := range []string{"dm", "group", "rejected", "unknown", "bad preview"} {
+	for _, tc := range []string{"dm", "group", "rejected", "unknown", "offline", "bad preview"} {
 		t.Run(tc, func(t *testing.T) {
 			s := outboundSession()
 			req := zalolib.SendRequest{Kind: zalolib.SendVideo, ConversationID: "23", FileName: "video.mp4", ClientID: "123"}
@@ -57,6 +57,9 @@ func TestVideoPlayback(t *testing.T) {
 				case prefix + "photo_original/upload":
 					if firstString(p, "clientId") == req.ClientID || number(p["totalSize"]) <= 0 {
 						t.Fatal("preview")
+					}
+					if tc == "offline" {
+						return netpolicy.Response{}, context.DeadlineExceeded
 					}
 					if tc == "bad preview" {
 						return outboundReply(t, s, `{"error_code":112}`), nil
@@ -85,6 +88,12 @@ func TestVideoPlayback(t *testing.T) {
 				return outboundReply(t, s, `{"error_code":0,"data":{"msgId":"77"}}`), nil
 			}
 			m, err := s.SendMedia(t.Context(), req, f, stat.Size())
+			if tc == "offline" {
+				if !errors.Is(err, errUploadOffline) || forward != 0 || files != 0 {
+					t.Fatal("interrupted native upload triggered fallback", err)
+				}
+				return
+			}
 			if (tc == "unknown") != (err != nil) || err == nil && m.ID != "77" || forward > 1 || files > 1 || (forward == 1) != (tc != "bad preview") || (files == 1) != (tc == "rejected" || tc == "bad preview") {
 				t.Fatalf("forward=%d file=%d err=%v", forward, files, err)
 			}
@@ -94,7 +103,7 @@ func TestVideoPlayback(t *testing.T) {
 
 func TestUnrecognizedClipFallsBack(t *testing.T) {
 	u := mediaUpload{data: strings.NewReader("unknown")}
-	if u.videoParams(t.Context(), "https://files.zdn.vn/clip") != nil {
+	if params, err := u.videoParams(t.Context(), "https://files.zdn.vn/clip"); params != nil || err != nil {
 		t.Fatal("expected file fallback")
 	}
 }
@@ -119,8 +128,8 @@ func TestVoiceRecording(t *testing.T) {
 		s.recordMediaControl(map[string]any{"content": map[string]any{"act_type": "voice_aac_success", "fileId": "42", "data": map[string]any{"5": amr, "6": aac}}})
 		return outboundReply(t, s, `{"error_code":0,"data":{"fileId":"42","finished":1,"chunkId":1}}`), nil
 	}
-	a, b := u.voiceLinks(t.Context(), data)
-	if a != amr || b != aac || calls != 1 || u.request.FileName != "note.m4a" {
+	a, b, linkErr := u.voiceLinks(t.Context(), data)
+	if linkErr != nil || a != amr || b != aac || calls != 1 || u.request.FileName != "note.m4a" {
 		t.Fatal("voice links")
 	}
 }
@@ -142,7 +151,7 @@ func TestVoiceLink(t *testing.T) {
 func TestVoicePublication(t *testing.T) {
 	f := testClip(t, "note.m4a", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "aac")
 	stat, _ := f.Stat()
-	for _, tc := range []string{"success", "unknown", "rejected", "unsafe"} {
+	for _, tc := range []string{"success", "unknown", "rejected", "offline", "unsafe"} {
 		t.Run(tc, func(t *testing.T) {
 			s := outboundSession()
 			forward, files := 0, 0
@@ -150,6 +159,9 @@ func TestVoicePublication(t *testing.T) {
 				path, p := outboundParams(t, s, r)
 				switch path {
 				case "/api/message/voice/upload":
+					if tc == "offline" {
+						return netpolicy.Response{}, context.DeadlineExceeded
+					}
 					if tc == "unsafe" {
 						return outboundReply(t, s, `{"error_code":1,"data":{"fileId":"42","amr":"https://evil.example/x","aac":"https://voice.zdn.vn/b.aac"}}`), nil
 					}
@@ -179,6 +191,12 @@ func TestVoicePublication(t *testing.T) {
 				return outboundReply(t, s, `{"error_code":0,"data":{"msgId":"77"}}`), nil
 			}
 			m, err := s.SendMedia(t.Context(), zalolib.SendRequest{Kind: zalolib.SendVoice, ConversationID: "23", FileName: "original.m4a"}, f, stat.Size())
+			if tc == "offline" {
+				if !errors.Is(err, errUploadOffline) || forward != 0 || files != 0 {
+					t.Fatal("interrupted native upload triggered fallback", err)
+				}
+				return
+			}
 			if (tc == "unknown") != (err != nil) || err == nil && m.ID != "77" || forward > 1 || files > 1 || (forward == 1) != (tc != "unsafe") || (files == 1) != (tc == "rejected" || tc == "unsafe") {
 				t.Fatalf("forward=%d file=%d err=%v", forward, files, err)
 			}

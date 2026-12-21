@@ -14,6 +14,8 @@ During stream recovery, the bridge saves incoming pages and HTTP snapshots befor
 
 When only a client ID is available, the bridge also uses the sender to distinguish simultaneous messages in the same chat. Interrupted multi-page pulls retain the IDs needed for the next page. Incoming texts and self messages stay queued until the bridge records a Matrix mapping. The outbox records the original Matrix event and client ID. It retries confirmed pre-delivery network failures. If a send might have reached Zalo, check the conversation before resending. A matching text echo can settle the send. This requires an established login and an event delivered to the connector.
 
+Outgoing attachments stay queued across restarts if a Matrix download or a Zalo upload fails temporarily. The worker checks every ten seconds and can restart an upload from the beginning. Immediately before publishing, it replaces the stored Matrix attachment keys with the actual media type. If the confirmation is lost, it waits for a self message with the same account, chat, client ID and media type plus a valid server message ID. Without that evidence the send remains unconfirmed. Check Zalo before manually resending. Older unconfirmed attachments are left alone.
+
 | Content | Zalo to Beeper | Beeper to Zalo |
 | --- | --- | --- |
 | Text | Live and phone history | DM and group sends |

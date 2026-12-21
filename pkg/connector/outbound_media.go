@@ -16,6 +16,7 @@ import (
 	_ "image/png"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/url"
 	"path"
 	"strconv"
@@ -42,7 +43,12 @@ import (
 // default of 256000 bytes with code 112 on multi-chunk photos.
 const uploadChunkSize = 1 << 20
 
+// Called at the final publish boundary. An empty kind records a definite
+// refusal before falling back to another format.
+type mediaPublishHook func(zalolib.SendKind) error
+
 type mediaUpload struct {
+	publish                           mediaPublishHook
 	session                           *liveSession
 	request                           zalolib.SendRequest
 	data                              io.ReaderAt
@@ -54,6 +60,10 @@ type mediaUpload struct {
 var _ matrixMediaSender = (*liveSession)(nil)
 
 func (s *liveSession) SendMedia(ctx context.Context, req zalolib.SendRequest, data io.ReaderAt, size int64) (RemoteMessage, error) {
+	return s.sendMedia(ctx, req, data, size, nil)
+}
+
+func (s *liveSession) sendMedia(ctx context.Context, req zalolib.SendRequest, data io.ReaderAt, size int64, publish mediaPublishHook) (RemoteMessage, error) {
 	if err := req.Validate(); err != nil {
 		return RemoteMessage{}, err
 	}
@@ -72,7 +82,7 @@ func (s *liveSession) SendMedia(ctx context.Context, req zalolib.SendRequest, da
 		req.ClientID = nextClientID()
 	}
 	u := mediaUpload{
-		session: s, request: req, data: data, size: size, host: firstOr(meta.ServiceMap.File, ""),
+		publish: publish, session: s, request: req, data: data, size: size, host: firstOr(meta.ServiceMap.File, ""),
 		prefix: "/api/message/", destKey: "toid", dest: req.ConversationID, kind: "2",
 	}
 	if req.Group {
@@ -120,7 +130,9 @@ func (s *liveSession) SendMedia(ctx context.Context, req zalolib.SendRequest, da
 		return RemoteMessage{}, errors.New("zalo: missing file service")
 	}
 	if req.Kind == zalolib.SendVoice {
-		if native := u.voiceParams(ctx); native != nil {
+		if native, err := u.voiceParams(ctx); err != nil {
+			return RemoteMessage{}, err
+		} else if native != nil {
 			sent, err := u.deliver(ctx, u.host, "forward", native)
 			if !errors.Is(err, errMediaRejected) {
 				return sent, err
@@ -256,7 +268,9 @@ func (u *mediaUpload) upload(ctx context.Context) (RemoteMessage, error) {
 			ext = ""
 		}
 		if u.request.Kind == zalolib.SendVideo {
-			if native := u.videoParams(ctx, fileURL); native != nil {
+			if native, err := u.videoParams(ctx, fileURL); err != nil {
+				return RemoteMessage{}, err
+			} else if native != nil {
 				sent, err := u.deliver(ctx, u.host, "forward", native)
 				// Only a definite refusal permits publishing the same upload as a file.
 				if !errors.Is(err, errMediaRejected) {
@@ -286,7 +300,25 @@ func (u *mediaUpload) deliver(ctx context.Context, host, endpoint string, params
 	if err != nil {
 		return RemoteMessage{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return RemoteMessage{}, err
+	}
+	if u.publish != nil {
+		kind := u.request.Kind
+		if endpoint == "asyncfile/msg" {
+			kind = zalolib.SendFile
+		}
+		if err := u.publish(kind); err != nil {
+			return RemoteMessage{}, err
+		}
+	}
 	resp, key, err := u.session.encryptedRawRequest(ctx, "POST", host, u.prefix+endpoint, params)
+	var dial *net.OpError
+	// A redirect can fail to connect after the original request succeeded.
+	var reqErr *url.Error
+	if errors.As(err, &dial) && dial.Op == "dial" && (!errors.As(err, &reqErr) || strings.SplitN(reqErr.URL, "?", 2)[0] == strings.TrimRight(host, "/")+u.prefix+endpoint) {
+		return RemoteMessage{}, errUploadOffline
+	}
 	if err == nil {
 		data, code, decodeErr := mediaEnvelope(resp.Body, key)
 		if decodeErr == nil && code == 0 {
@@ -295,6 +327,11 @@ func (u *mediaUpload) deliver(ctx context.Context, host, endpoint string, params
 			}
 		}
 		if decodeErr == nil && code != 0 && code != 1 && firstString(data, "msgId") == "" {
+			if u.publish != nil && endpoint == "forward" {
+				if err := u.publish(""); err != nil {
+					return RemoteMessage{}, err
+				}
+			}
 			return RemoteMessage{}, fmt.Errorf("%w (%d)", errMediaRejected, code)
 		}
 	}
@@ -361,7 +398,7 @@ func (u *mediaUpload) postChunk(ctx context.Context, endpoint string, index, cou
 		"Cookie": SessionCookieName + "=" + cookie + "; _zlang=vi", SessionCookieName: cookie,
 	}
 	resp, err := s.do(ctx, netpolicy.Request{Method: "POST", URL: strings.TrimRight(u.host, "/") + u.prefix + endpoint + "?" + query.Encode(), Headers: headers, Body: body.Bytes()})
-	if err != nil || resp.StatusCode >= 500 {
+	if err != nil || resp.StatusCode == 408 || resp.StatusCode == 429 || resp.StatusCode >= 500 {
 		return nil, 0, errUploadOffline
 	}
 	if resp.StatusCode != 200 {

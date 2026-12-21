@@ -58,7 +58,7 @@ type identifiedTextSender interface {
 
 var (
 	errChunkRejected  = errors.New("zalo: chunk rejected")
-	errUploadRejected = bridgev2.WrapErrorInStatus(errors.New("Zalo rejected the attachment upload. No message was sent.")).WithStatus(event.MessageStatusFail).WithIsCertain(true).WithErrorAsMessage()
+	errUploadRejected = bridgev2.WrapErrorInStatus(errors.New("Attachment transfer failed. No message was sent.")).WithStatus(event.MessageStatusFail).WithIsCertain(true).WithErrorAsMessage()
 	errUploadOffline  = errors.New("zalo: upload unavailable before delivery")
 	errSendPending    = bridgev2.WrapErrorInStatus(errors.New("Zalo message queued for retry")).WithStatus(event.MessageStatusPending).WithErrorAsMessage()
 	errSendUnknown    = bridgev2.WrapErrorInStatus(errors.New("Zalo delivery unconfirmed. Check the conversation before resending.")).WithStatus(event.MessageStatusFail).WithIsCertain(false).WithErrorAsMessage()
@@ -76,7 +76,7 @@ func (c *ZaloClient) sendQueuedMessage(ctx context.Context, msg *bridgev2.Matrix
 	sender, ok := c.session.(identifiedTextSender)
 	if !ok || c.connector == nil || c.connector.delivery == nil {
 		if msg.Content.MsgType != event.MsgText {
-			return c.sendAttachment(ctx, msg.Content, chat, nextClientID())
+			return c.sendAttachment(ctx, msg.Content, chat, nextClientID(), nil)
 		}
 		return c.session.SendText(ctx, chat, msg.Content.Body)
 	}
@@ -125,51 +125,114 @@ func (c *ZaloClient) submit(ctx context.Context, sender identifiedTextSender, j 
 	if j.state != "queued" {
 		return RemoteMessage{}, errSendUnknown
 	}
-	res, err := s.db.Exec(ctx, `UPDATE zalo_outbox SET state='uncertain'
- WHERE login_id=$1 AND mxid=$2 AND state='queued' AND NOT EXISTS
- (SELECT 1 FROM zalo_outbox WHERE login_id=$1 AND chat=$3 AND client_id<$4 AND state='queued')`, j.login, j.mxid, j.chat, j.clientID)
+	if j.kind != string(event.MsgText) {
+		return c.submitMedia(ctx, j)
+	}
+	if err := s.beginPublish(ctx, j, j.body); err != nil {
+		return RemoteMessage{}, err
+	}
+	sent, err := sender.sendTextID(ctx, j.chat, j.body, j.clientID)
+	if err != nil {
+		var dial *net.OpError
+		if errors.As(err, &dial) && dial.Op == "dial" && s.restoreQueued(ctx, j) == nil {
+			return RemoteMessage{}, errSendPending
+		}
+		return RemoteMessage{}, errSendUnknown
+	}
+	return s.confirmSend(ctx, j, sent)
+}
+
+// Commit before the message POST. A stale worker or repeated Matrix event
+// cannot publish once a different attempt owns this client ID.
+func (s *deliveryStore) beginPublish(ctx context.Context, j *outgoingJob, body string) error {
+	res, err := s.db.Exec(ctx, `UPDATE zalo_outbox SET state='uncertain',body=$5
+ WHERE login_id=$1 AND mxid=$2 AND state='queued' AND chat=$3 AND client_id=$4 AND NOT EXISTS
+ (SELECT 1 FROM zalo_outbox WHERE login_id=$1 AND chat=$3 AND client_id<$4 AND state='queued')`, j.login, j.mxid, j.chat, j.clientID, body)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errSendPending
+	}
+	j.state = "uncertain"
+	return nil
+}
+
+func (s *deliveryStore) restoreQueued(ctx context.Context, j *outgoingJob) error {
+	res, err := s.db.Exec(context.WithoutCancel(ctx), "UPDATE zalo_outbox SET state='queued',body=$3 WHERE login_id=$1 AND mxid=$2 AND state='uncertain'", j.login, j.mxid, j.body)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errSendUnknown
+	}
+	j.state = "queued"
+	return nil
+}
+
+func (c *ZaloClient) submitMedia(ctx context.Context, j *outgoingJob) (RemoteMessage, error) {
+	s := c.connector.delivery
+	// Keep the encrypted Matrix reference durable during preparation. Uploading
+	// chunks alone never posts a chat message. Check ordering before doing I/O.
+	var ready bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM zalo_outbox WHERE login_id=$1 AND chat=$2 AND state='queued' AND mxid=$3
+ AND client_id=(SELECT MIN(client_id) FROM zalo_outbox WHERE login_id=$1 AND chat=$2 AND state='queued'))`, j.login, j.chat, j.mxid).Scan(&ready)
 	if err != nil {
 		return RemoteMessage{}, err
 	}
-	if n, err := res.RowsAffected(); err != nil || n != 1 {
+	if !ready {
 		return RemoteMessage{}, errSendPending
 	}
-	j.state = "uncertain"
-	var sent RemoteMessage
-	if j.kind == string(event.MsgText) {
-		sent, err = sender.sendTextID(ctx, j.chat, j.body, j.clientID)
-	} else {
-		var content event.MessageEventContent
-		if err = json.Unmarshal([]byte(j.body), &content); err == nil {
-			sent, err = c.sendAttachment(ctx, &content, j.chat, j.clientID)
+	publish := func(kind zalolib.SendKind) error {
+		if kind == "" {
+			return s.restoreQueued(ctx, j)
 		}
+		// Drop the attachment keys before POST. The actual wire kind includes
+		// fallbacks (e.g. a video sent as a file). Legacy uncertain rows contain
+		// JSON instead, and must never be resubmitted or inferred from a filename.
+		if err := s.beginPublish(ctx, j, "media:"+string(kind)); err != nil {
+			return errSendPending
+		}
+		return nil
 	}
-	if err != nil {
-		// A refused chunk cannot have reached the publish step. Retain the
-		// event identity for deduplication but discard the attachment keys.
-		if errors.Is(err, errChunkRejected) {
-			_, dbErr := s.db.Exec(context.WithoutCancel(ctx), "UPDATE zalo_outbox SET state='rejected',body='' WHERE login_id=$1 AND mxid=$2 AND state='uncertain'", j.login, j.mxid)
-			if dbErr != nil {
-				return RemoteMessage{}, dbErr
-			}
-			j.state, j.body = "rejected", ""
-			return RemoteMessage{}, errUploadRejected
+	var content event.MessageEventContent
+	var sent RemoteMessage
+	if err = json.Unmarshal([]byte(j.body), &content); err == nil {
+		sent, err = c.sendAttachment(ctx, &content, j.chat, j.clientID, publish)
+	}
+	if err == nil {
+		return s.confirmSend(ctx, j, sent)
+	}
+	if errors.Is(err, errUploadOffline) {
+		if j.state == "uncertain" && s.restoreQueued(ctx, j) != nil {
+			return RemoteMessage{}, errSendUnknown
 		}
-		var dial *net.OpError
-		if (errors.As(err, &dial) && dial.Op == "dial") || errors.Is(err, errUploadOffline) {
-			// A failed TCP connection never submitted the request.
-			_, err = s.db.Exec(context.WithoutCancel(ctx), "UPDATE zalo_outbox SET state='queued' WHERE login_id=$1 AND mxid=$2 AND state='uncertain'", j.login, j.mxid)
-			if err == nil {
-				j.state = "queued"
-				return RemoteMessage{}, errSendPending
-			}
-		}
+		return RemoteMessage{}, errSendPending
+	}
+	if j.state == "uncertain" && !errors.Is(err, errMediaRejected) {
 		return RemoteMessage{}, errSendUnknown
 	}
+	if j.state == "queued" && (errors.Is(err, errSendPending) || temporaryMediaError(err) || ctx.Err() != nil) {
+		return RemoteMessage{}, errSendPending
+	}
+	// A permanent preparation failure or explicit refusal cannot be recovered
+	// by retrying. Release later jobs and clear the Matrix decryption metadata.
+	res, dbErr := s.db.Exec(context.WithoutCancel(ctx), "UPDATE zalo_outbox SET state='rejected',body='' WHERE login_id=$1 AND mxid=$2 AND state=$3", j.login, j.mxid, j.state)
+	if dbErr != nil {
+		return RemoteMessage{}, dbErr
+	}
+	if n, e := res.RowsAffected(); e != nil || n != 1 {
+		return RemoteMessage{}, errSendUnknown
+	}
+	j.state, j.body = "rejected", ""
+	return RemoteMessage{}, errUploadRejected
+}
+
+func (s *deliveryStore) confirmSend(ctx context.Context, j *outgoingJob, sent RemoteMessage) (RemoteMessage, error) {
 	if !validOpaqueID(sent.ID) || sent.ID == "0" || sent.ID == "-1" || sent.TimestampUnixMillis <= 0 {
 		return RemoteMessage{}, errSendUnknown
 	}
-	if err = s.accept(context.WithoutCancel(ctx), j, sent.ID, sent.TimestampUnixMillis); err != nil {
+	if err := s.accept(context.WithoutCancel(ctx), j, sent.ID, sent.TimestampUnixMillis); err != nil {
 		return RemoteMessage{}, errSendUnknown
 	}
 	return sent, nil
@@ -211,7 +274,14 @@ func (c *ZaloClient) reconcileEcho(ctx context.Context, m zalolib.LiveMessage) (
 		return false, nil
 	}
 	if j.state == "uncertain" {
-		if j.kind != string(event.MsgText) || m.Kind != zalolib.LiveKindText || j.body != m.Text {
+		if j.clientID != m.CliMsgID || !validOpaqueID(m.MsgID) || m.MsgID == "0" || m.MsgID == "-1" || m.MsgID == m.CliMsgID || m.TimestampMillis <= 0 {
+			return false, nil
+		}
+		if j.kind == string(event.MsgText) {
+			if m.Kind != zalolib.LiveKindText || j.body != m.Text {
+				return false, nil
+			}
+		} else if m.SenderUID != string(c.remoteUserID) || m.SenderUID == "" || (!m.Kind.IsMedia() && m.Kind != zalolib.LiveKindSticker) || j.body != "media:"+string(m.Kind) {
 			return false, nil
 		}
 		if err = s.accept(ctx, &j, m.MsgID, m.TimestampMillis); err != nil {
@@ -252,14 +322,16 @@ func (c *ZaloClient) finishSend(ctx context.Context, j *outgoingJob) error {
 		if portal == nil || portal.MXID != id.RoomID(j.room) {
 			return errors.New("zalo: pending room changed")
 		}
-		br.GetGhostByID(ctx, c.remoteUserID)
+		if _, err = br.GetGhostByID(ctx, c.remoteUserID); err != nil {
+			return err
+		}
 		part = &database.Message{ID: mid, MXID: id.EventID(j.mxid), Room: key, SenderMXID: id.UserID(j.sender), SenderID: c.remoteUserID, Timestamp: time.UnixMilli(j.ts), SendTxnID: networkid.RawTransactionID(j.txn), Metadata: &MessageMetadata{RemoteID: j.remote}}
 		if err = br.DB.Message.Insert(ctx, part); err != nil {
 			return err
 		}
 		c.sendJobStatus(ctx, j, bridgev2.MessageStatus{Status: event.MessageStatusSuccess})
 	}
-	if part.Room.ID != networkid.PortalID(j.chat) || part.SenderID != c.remoteUserID {
+	if part.Room.ID != networkid.PortalID(j.chat) || part.Room.Receiver != c.login.ID || part.MXID != id.EventID(j.mxid) || part.SenderID != c.remoteUserID {
 		return errors.New("zalo: delivery mapping mismatch")
 	}
 	_, err = c.connector.delivery.db.Exec(ctx, "UPDATE zalo_outbox SET state='done' WHERE login_id=$1 AND mxid=$2", j.login, j.mxid)

@@ -16,6 +16,21 @@ import (
 // It runs inline on the socket reader. Delivery to Matrix is a separate step.
 type ChatSink func(context.Context, zalolib.LastMsgsBatch, string) error
 
+// A multi-page reply supplies both the cursor and the IDs needed for
+// the next pull. Keep them together across reconnects and process restarts.
+// Completed queues retain their original scalar checkpoint format.
+type chatContinuation struct {
+	LastID any   `json:"lastId"`
+	PreIDs []any `json:"preIds"`
+}
+
+func queuePreIDs(data map[string]any, key queueKey) []any {
+	qs, _ := data["queueStatus"].(map[string]any)
+	status, _ := qs[key.name()].(map[string]any)
+	ids, _ := status["ids"].([]any)
+	return ids
+}
+
 // EnableChat opts a new socket into the server's chat queues. The normal
 // phone-only socket must never consume the user's offline message queues.
 func (s *Socket) EnableChat(self string, checkpoint string, save ChatSink) error {
@@ -31,9 +46,20 @@ func (s *Socket) EnableChat(self string, checkpoint string, save ChatSink) error
 	}
 	for name, id := range cursors {
 		var key queueKey
+		var preIDs []any
+		if page, ok := id.(map[string]any); ok {
+			preIDs, ok = page["preIds"].([]any)
+			if !ok || len(preIDs) == 0 {
+				return errors.New("invalid continuation IDs")
+			}
+			id = page["lastId"]
+		}
 		if _, err := fmt.Sscanf(name, "%d_%d", &key.cmd, &key.sub); err != nil ||
 			name != key.name() || zalolib.RouteEvent(key.cmd) != zalolib.EventChat || !validQueueID(id) {
 			return errors.New("invalid chat queue or resume position")
+		}
+		if preIDs != nil {
+			id = chatContinuation{id, preIDs}
 		}
 		s.cursors[key] = id
 	}

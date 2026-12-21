@@ -3,6 +3,8 @@ package connector
 
 import (
 	"context"
+	"fmt"
+
 	"go.mau.fi/util/dbutil"
 )
 
@@ -18,9 +20,13 @@ func canonicalMessageID(ctx context.Context, db *dbutil.Database, login, chat, s
 	if sender == "" || clientID == "" || clientID == "0" || mid == "" {
 		return mid, nil
 	}
+	// The inbox and Matrix mapping keys include the chat but not the sender.
+	// Client IDs are device-local millisecond values. Scope provisional IDs by
+	// sender, retaining the canonical key of any pre-upgrade alias on conflict.
 	server := mid
 	if mid == clientID {
 		server = ""
+		mid = fmt.Sprintf("client:%d:%s:%s", len(sender), sender, clientID)
 	}
 	var canonical, assigned string
 	err := db.QueryRow(ctx, `INSERT INTO zalo_message_alias(login_id,chat,sender,client_id,canonical,server_id)

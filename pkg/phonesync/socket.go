@@ -379,7 +379,12 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 			for _, q := range queues {
 				data := map[string]any{"first": true, "reqId": nextPullID(), "lastId": 1, "preIds": []any{}}
 				if cursor, ok := cursors[q]; ok {
-					data = map[string]any{"first": false, "reqId": data["reqId"], "lastId": cursor, "preIds": []any{}}
+					data["first"] = false
+					if page, ok := cursor.(chatContinuation); ok {
+						data["lastId"], data["preIds"] = page.LastID, page.PreIDs
+					} else {
+						data["lastId"] = cursor
+					}
 				}
 				if err := s.write(connCtx, conn, q.cmd, q.sub, data); err != nil {
 					return time.Since(authedAt), err
@@ -428,6 +433,9 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 			data, _ := payload["data"].(map[string]any)
 			more, _ := i64(data["more"])
 			if more == 1 {
+				if ids := queuePreIDs(data, key); cursor != nil && len(ids) > 0 {
+					cursor = chatContinuation{cursor, ids}
+				}
 				pending[key] = true
 				if !recovering {
 					report(true)

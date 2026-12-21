@@ -108,7 +108,7 @@ func TestStreamBurstReplayAndMissingIDs(t *testing.T) {
 			t.Fatalf("at %d got %q", i, m.ID())
 		}
 	}
-	if len(checkpoints) != 3 || checkpoints[0] != `{"510_1":9007199254740993,"511_0":92}` || checkpoints[1] != `{"510_1":"9007199254740994","511_0":92}` || checkpoints[2] != checkpoints[1] {
+	if len(checkpoints) != 3 || checkpoints[0] != `{"510_1":{"lastId":9007199254740993,"preIds":["100"]},"511_0":92}` || checkpoints[1] != `{"510_1":"9007199254740994","511_0":92}` || checkpoints[2] != checkpoints[1] {
 		t.Fatalf("bad checkpoint list %v", checkpoints)
 	}
 }
@@ -233,5 +233,38 @@ func TestRecoveryWaitsForFinalCommittedPages(t *testing.T) {
 	}
 	if got := fmt.Sprint(steps); got != "[true commit commit commit commit false true]" {
 		t.Fatal(got)
+	}
+}
+
+func TestResumeInterruptedBurst(t *testing.T) {
+	var saved string
+	conn := &scriptedSocket{}
+	run := func() {
+		t.Helper()
+		s := NewSocket(conn.dial, nil, "", nil, zerolog.Nop(), nil)
+		if err := s.EnableChat("35", saved, func(_ context.Context, _ zalolib.LastMsgsBatch, cursor string) error {
+			saved = cursor
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.runOnce(t.Context(), 0); !errors.Is(err, io.EOF) {
+			t.Fatal(err)
+		}
+	}
+	conn.feed(t, CmdAuthen, 0, authFrame())
+	conn.feed(t, 510, 1, json.RawMessage(`{"data":{"msgs":[],"more":1,"queueStatus":{"510_1":{"lastId":"c2","ids":["123",9007199254740993]}}}}`))
+	run()
+	conn.feed(t, CmdAuthen, 0, authFrame())
+	conn.feed(t, 510, 1, json.RawMessage(`{"data":{"msgs":[],"lastActionId":"c3"}}`))
+	run()
+	for _, index := range []int{2, 4} {
+		pull := conn.pull(t, index, 510, 1)
+		if pull["lastId"] != "c2" || fmt.Sprint(pull["preIds"]) != "[123 9007199254740993]" || pull["first"] != false {
+			t.Fatal(pull)
+		}
+	}
+	if saved != `{"510_1":"c3"}` {
+		t.Fatal(saved)
 	}
 }

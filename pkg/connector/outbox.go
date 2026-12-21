@@ -274,57 +274,92 @@ func (c *ZaloClient) runOutbox(ctx context.Context) {
 	}
 }
 
-func (c *ZaloClient) retryMessages(ctx context.Context, sender identifiedTextSender) error {
-	s := c.connector.delivery
-	// Give the normal bridgev2 save path time to finish before reconciliation.
-	rows, err := s.db.Query(ctx, "SELECT "+sendColumns+" FROM zalo_outbox WHERE login_id=$1 AND state IN ('queued','accepted') AND client_id<$2 ORDER BY client_id LIMIT 100", c.login.ID, time.Now().Add(-5*time.Second).UnixMilli())
+const retryPageSize = 100
+
+// Use a fixed upper bound and page past unavailable rooms. Otherwise a
+// backlog of 100 jobs in one room can starve every subsequent conversation.
+func (s *deliveryStore) pendingPage(ctx context.Context, login string, after, before int64) ([]outgoingJob, error) {
+	rows, err := s.db.Query(ctx, "SELECT "+sendColumns+` FROM zalo_outbox
+ WHERE login_id=$1 AND state IN ('queued','accepted') AND client_id>$2 AND client_id<$3
+ ORDER BY client_id LIMIT $4`, login, after, before, retryPageSize)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 	var jobs []outgoingJob
 	for rows.Next() {
 		var j outgoingJob
 		if err = j.scan(rows); err != nil {
-			return err
+			return nil, err
 		}
 		jobs = append(jobs, j)
 	}
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	rows.Close()
-	for i := range jobs {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		j := &jobs[i]
-		key, err := c.portalKey(j.chat)
+	return jobs, rows.Err()
+}
+
+func (c *ZaloClient) retryMessages(ctx context.Context, sender identifiedTextSender) error {
+	// Give the normal bridgev2 save path time to finish before reconciliation.
+	before := time.Now().Add(-5 * time.Second).UnixMilli()
+	var after int64
+	var firstErr error
+	blocked := make(map[string]bool)
+	for {
+		jobs, err := c.connector.delivery.pendingPage(ctx, c.loginID(), after, before)
 		if err != nil {
 			return err
 		}
-		p, err := c.login.Bridge.GetExistingPortalByKey(ctx, key)
-		if err != nil {
-			return err
-		}
-		if p == nil || p.MXID != id.RoomID(j.room) || j.sender != string(c.login.UserMXID) {
-			continue
-		}
-		lock := c.outgoingLock(j.chat)
-		lock.Lock()
-		if j.state == "queued" {
-			_, err = c.submit(ctx, sender, j)
-			if errors.Is(err, errSendUnknown) {
-				c.sendJobStatus(ctx, j, errSendUnknown)
+		for i := range jobs {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			j := &jobs[i]
+			if blocked[j.chat] {
+				continue
+			}
+			err = c.retryJob(ctx, sender, j)
+			if err != nil {
+				blocked[j.chat] = true
+				if firstErr == nil && !errors.Is(err, errSendPending) && !errors.Is(err, errSendUnknown) {
+					firstErr = err
+				}
 			}
 		}
-		if j.state == "accepted" {
-			err = c.finishSend(ctx, j)
+		if len(jobs) < retryPageSize {
+			return firstErr
 		}
-		lock.Unlock()
-		if err != nil && !errors.Is(err, errSendPending) && !errors.Is(err, errSendUnknown) {
+		after, err = strconv.ParseInt(jobs[len(jobs)-1].clientID, 10, 64)
+		if err != nil {
 			return err
 		}
+	}
+}
+
+func (c *ZaloClient) retryJob(ctx context.Context, sender identifiedTextSender, j *outgoingJob) error {
+	key, err := c.portalKey(j.chat)
+	if err != nil {
+		return err
+	}
+	p, err := c.login.Bridge.GetExistingPortalByKey(ctx, key)
+	if err != nil {
+		return err
+	}
+	if p == nil || p.MXID != id.RoomID(j.room) || j.sender != string(c.login.UserMXID) {
+		return nil
+	}
+	lock := c.outgoingLock(j.chat)
+	lock.Lock()
+	defer lock.Unlock()
+	if j.state == "queued" {
+		_, err = c.submit(ctx, sender, j)
+		if errors.Is(err, errSendUnknown) {
+			c.sendJobStatus(ctx, j, errSendUnknown)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if j.state == "accepted" {
+		return c.finishSend(ctx, j)
 	}
 	return nil
 }

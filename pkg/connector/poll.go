@@ -90,7 +90,8 @@ func (c *ZaloClient) startPoller() {
 	wake := make(chan struct{}, 1)
 	var poll func(context.Context)
 	if live, ok := c.session.(liveEventPoller); ok {
-		poll = func(ctx context.Context) { c.pollLiveOnce(ctx, live, wake) }
+		started := time.Now().UnixMilli()
+		poll = func(ctx context.Context) { c.pollLiveOnce(ctx, live, wake, started) }
 	} else if poller, ok := c.session.(sessionPoller); ok {
 		poll = func(ctx context.Context) { c.pollOnce(ctx, poller) }
 	} else {
@@ -177,9 +178,10 @@ func (c *ZaloClient) markSeen(key string) bool {
 }
 
 // pollLiveOnce runs one get-last-msgs poll, plus get-last-seen when the
-// session provides it. The first successful poll is a baseline: it records
-// what already exists and queues nothing.
-func (c *ZaloClient) pollLiveOnce(ctx context.Context, poller liveEventPoller, wake chan<- struct{}) {
+// session provides it. On first login, only rows older than the start of
+// polling belong to the baseline. A slow or retried snapshot may already
+// contain new messages that will also appear in the socket replay.
+func (c *ZaloClient) pollLiveOnce(ctx context.Context, poller liveEventPoller, wake chan<- struct{}, started int64) {
 	log := zerolog.Ctx(ctx)
 	batch, err := poller.PollLive(ctx)
 	if err != nil && ctx.Err() == nil {
@@ -193,7 +195,7 @@ func (c *ZaloClient) pollLiveOnce(ctx context.Context, poller liveEventPoller, w
 	}
 	durable := c.connector != nil && c.connector.delivery != nil
 	if durable {
-		base, saveErr := c.ingest(ctx, batch, nil, wake)
+		base, saveErr := c.ingest(ctx, batch, nil, wake, started)
 		if saveErr != nil {
 			log.Warn().Str("error_type", fmt.Sprintf("%T", saveErr)).Msg("Zalo snapshot was not saved")
 			return
@@ -638,8 +640,8 @@ func (c *ZaloClient) indexLiveBatch(batch zalolib.LastMsgsBatch) {
 	// Record every cliMsgId first so a reaction in the same batch resolves.
 	state.mu.Lock()
 	for _, msg := range batch.Messages {
-		if msg.MsgID != "" && msg.CliMsgID != "" && msg.Kind != zalolib.LiveKindReaction {
-			state.cliToMsg[msg.ConversationID+"\x00"+msg.CliMsgID] = msg.MsgID
+		if msg.ID() != "" && msg.CliMsgID != "" && msg.Kind != zalolib.LiveKindReaction {
+			state.cliToMsg[msg.ConversationID+"\x00"+msg.CliMsgID] = msg.ID()
 		}
 	}
 	state.mu.Unlock()

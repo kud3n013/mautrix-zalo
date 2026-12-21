@@ -563,6 +563,7 @@ type LiveMessage struct {
 	ConversationID  string
 	IsGroup         bool
 	MsgID           string
+	CanonicalID     string `json:",omitempty"`
 	CliMsgID        string
 	FromUID         string
 	ToUID           string
@@ -583,8 +584,11 @@ type LiveMessage struct {
 	Unsupported string
 }
 
-// ID is the message id used for Matrix: msgId, else cliMsgId.
+// ID returns the stable Matrix identity while retaining both wire IDs for echo matching.
 func (m LiveMessage) ID() string {
+	if m.CanonicalID != "" {
+		return m.CanonicalID
+	}
 	if m.MsgID != "" {
 		return m.MsgID
 	}
@@ -706,6 +710,13 @@ func parseLiveItem(raw json.RawMessage, group bool, selfUID string) (LiveMessage
 	}
 	msgID, _ := optionalID(item["msgId"])
 	cliMsgID, _ := optionalID(item["cliMsgId"])
+	// Treat unassigned IDs like the phone history and send paths do.
+	if msgID == "0" || msgID == "-1" {
+		msgID = ""
+	}
+	if cliMsgID == "0" || cliMsgID == "-1" {
+		cliMsgID = ""
+	}
 	if msgID == "" && cliMsgID == "" {
 		return LiveMessage{}, false
 	}

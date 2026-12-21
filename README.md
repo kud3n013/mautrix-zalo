@@ -6,11 +6,11 @@ Self-hosted Zalo bridge for a Beeper account. One foreground `mautrix-zalo` proc
 
 The Go connector uses Matrix bridgev2 and the Zalo PC session. Direct chats and groups have separate per-login rooms. It discovers friends and joined groups, then uses live traffic and phone history to find other threads. The Android tablet is optional for testing.
 
-Set `ZALO_CHAT_STREAM=1` to pilot realtime chat queues. The stream and Sync V2 share a socket. The first successful HTTP snapshot records a baseline. Later snapshots reconcile new messages, including across restarts. The configured `network.poll_interval_seconds` accepts 5–3600 with an effective minimum of 30 seconds. Snapshot-only operation can miss a burst.
+Set `ZALO_CHAT_STREAM=1` to pilot realtime chat queues. The stream and Sync V2 share a socket. The first successful HTTP snapshot records a baseline and queues timestamped messages that arrived since polling started. Later snapshots reconcile new messages, including across restarts. The configured `network.poll_interval_seconds` accepts 5–3600 with an effective minimum of 30 seconds. Snapshot-only operation can miss a burst.
 
 During stream recovery, the bridge saves incoming pages and HTTP snapshots before delivering the pending messages in timestamp order. It releases the queue after the final recovery page or allows fallback delivery after 15 seconds. A message recovered after newer events have reached Matrix can still appear late. Reimporting history preserves existing Matrix events and their timeline positions.
 
-Incoming texts and self messages stay queued until the bridge records a Matrix mapping. The outbox records the original Matrix event and client ID. It retries confirmed pre-delivery network failures. If a send might have reached Zalo, check the conversation before resending. A matching text echo can settle the send. This requires an established login and an event delivered to the connector.
+When only a client ID is available, the bridge also uses the sender to distinguish simultaneous messages in the same chat. Interrupted multi-page pulls retain the IDs needed for the next page. Incoming texts and self messages stay queued until the bridge records a Matrix mapping. The outbox records the original Matrix event and client ID. It retries confirmed pre-delivery network failures. If a send might have reached Zalo, check the conversation before resending. A matching text echo can settle the send. This requires an established login and an event delivered to the connector.
 
 | Content | Zalo to Beeper | Beeper to Zalo |
 | --- | --- | --- |

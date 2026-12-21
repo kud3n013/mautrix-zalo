@@ -56,7 +56,7 @@ func (s *deliveryStore) resume(ctx context.Context, login string) (string, bool,
 
 // A nil cursor marks an HTTP snapshot. It may never change the stream position.
 // A failed write must leave both the old cursor and all pending rows intact.
-func (s *deliveryStore) save(ctx context.Context, login string, msgs []zalolib.LiveMessage, cursor *string) (bool, error) {
+func (s *deliveryStore) save(ctx context.Context, login string, msgs []zalolib.LiveMessage, cursor *string, started int64) (bool, error) {
 	baseline := false
 	err := s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
 		if _, err := s.db.Exec(ctx, "INSERT INTO zalo_resume(login_id) VALUES($1) ON CONFLICT DO NOTHING", login); err != nil {
@@ -79,11 +79,11 @@ func (s *deliveryStore) save(ctx context.Context, login string, msgs []zalolib.L
 					return err
 				}
 				if mid != m.ID() {
-					m.MsgID = mid
+					m.CanonicalID = mid
 				}
 			}
 			payload := ""
-			if !baseline {
+			if !baseline || (started > 0 && m.TimestampMillis >= started) {
 				raw, err := json.Marshal(m)
 				if err != nil {
 					return err
@@ -104,8 +104,10 @@ func (s *deliveryStore) save(ctx context.Context, login string, msgs []zalolib.L
 	return baseline, err
 }
 
+const inboxPageSize = 256
+
 func (s *deliveryStore) due(ctx context.Context, login string, now int64) ([]zalolib.LiveMessage, error) {
-	rows, err := s.db.Query(ctx, "SELECT payload FROM zalo_inbox WHERE login_id=$1 AND payload<>'' AND retry<=$2 ORDER BY ts, length(mid), mid LIMIT 256", login, now)
+	rows, err := s.db.Query(ctx, "SELECT payload FROM zalo_inbox WHERE login_id=$1 AND payload<>'' AND retry<=$2 ORDER BY ts, length(mid), mid LIMIT $3", login, now, inboxPageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -130,9 +132,9 @@ func (s *deliveryStore) complete(ctx context.Context, login string, m zalolib.Li
 	return err
 }
 
-func (c *ZaloClient) ingest(ctx context.Context, b zalolib.LastMsgsBatch, cursor *string, wake chan<- struct{}) (bool, error) {
+func (c *ZaloClient) ingest(ctx context.Context, b zalolib.LastMsgsBatch, cursor *string, wake chan<- struct{}, started int64) (bool, error) {
 	s := c.connector.delivery
-	base, err := s.save(ctx, string(c.login.ID), b.Messages, cursor)
+	base, err := s.save(ctx, string(c.login.ID), b.Messages, cursor, started)
 	if err != nil {
 		return false, err
 	}
@@ -169,10 +171,14 @@ func (g *recoveryGate) set(active bool) {
 		deadline := time.Now().Add(15 * time.Second)
 		g.until.CompareAndSwap(nil, &deadline)
 	} else if g.until.Swap(nil) != nil {
-		select {
-		case g.wake <- struct{}{}:
-		default:
-		}
+		g.signal()
+	}
+}
+
+func (g *recoveryGate) signal() {
+	select {
+	case g.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -211,6 +217,11 @@ func (c *ZaloClient) drainInbox(ctx context.Context, gate *recoveryGate) error {
 		if err = c.dispatchLive(ctx, m); err != nil {
 			c.login.Log.Warn().Str("wire_type", m.WireType).Msg("Zalo delivery deferred")
 		}
+	}
+	// A coalesced wake can represent more than one page. Drain the next
+	// page immediately instead of waiting for the retry ticker.
+	if len(msgs) == inboxPageSize {
+		gate.signal()
 	}
 	return nil
 }
@@ -300,7 +311,7 @@ func (c *ZaloClient) streamLoop(ctx context.Context, wake chan<- struct{}, gate 
 		}
 		if err == nil {
 			err = c.runChatStream(ctx, cursor, gate, func(ctx context.Context, b zalolib.LastMsgsBatch, next string) error {
-				_, err := c.ingest(ctx, b, &next, wake)
+				_, err := c.ingest(ctx, b, &next, wake, 0)
 				if err == nil {
 					c.login.Log.Debug().Int("messages", len(b.Messages)).Int("receipts", len(b.Receipts)).Msg("Zalo stream page saved")
 				}

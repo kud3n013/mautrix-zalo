@@ -283,3 +283,12 @@ func TestParseLastMsgsCarriesInlineReceipts(t *testing.T) {
 		t.Fatal("array data accepted")
 	}
 }
+
+func TestLivePlaceholderIDs(t *testing.T) {
+	for _, id := range []string{`"0"`, `0`, `"-1"`, `-1`} {
+		batch, err := ParseLastMsgs([]byte(`{"msgs":[{"uidFrom":"2","idTo":"0","msgId":`+id+`,"cliMsgId":"123","content":"x"}]}`), "1")
+		if err != nil || len(batch.Messages) != 1 || batch.Messages[0].ID() != "123" {
+			t.Errorf("placeholder %s did not fall back to client ID", id)
+		}
+	}
+}

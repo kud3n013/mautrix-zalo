@@ -43,7 +43,7 @@ func TestInboxResumesBurstAfterRestart(t *testing.T) {
 	file := t.TempDir() + "/test.db"
 	s := testDelivery(t, file)
 	m := zalolib.LiveMessage{ConversationID: "g1", SenderUID: "2", MsgID: "old", Kind: zalolib.LiveKindText, Text: "same"}
-	if base, err := s.save(ctx, "a", []zalolib.LiveMessage{m}, nil); err != nil || !base {
+	if base, err := s.save(ctx, "a", []zalolib.LiveMessage{m}, nil, 0); err != nil || !base {
 		t.Fatal(base, err)
 	}
 	var msgs []zalolib.LiveMessage
@@ -54,11 +54,11 @@ func TestInboxResumesBurstAfterRestart(t *testing.T) {
 		msgs = append(msgs, m)
 	}
 	cursor := "page1"
-	if _, err := s.save(ctx, "a", msgs[:55], &cursor); err != nil {
+	if _, err := s.save(ctx, "a", msgs[:55], &cursor, 0); err != nil {
 		t.Fatal(err)
 	}
 	invalid := "page2"
-	if _, err := s.save(ctx, "a", []zalolib.LiveMessage{msgs[55], {}}, &invalid); err == nil {
+	if _, err := s.save(ctx, "a", []zalolib.LiveMessage{msgs[55], {}}, &invalid, 0); err == nil {
 		t.Fatal("committed incomplete page")
 	}
 	if pending, err := s.due(ctx, "a", 0); err != nil || len(pending) != 55 {
@@ -74,10 +74,10 @@ func TestInboxResumesBurstAfterRestart(t *testing.T) {
 	if got, ready, err := s.resume(ctx, "a"); err != nil || !ready || got != cursor {
 		t.Fatal(got, ready, err)
 	}
-	if base, err := s.save(ctx, "a", msgs[195:], nil); err != nil || base {
+	if base, err := s.save(ctx, "a", msgs[195:], nil, 0); err != nil || base {
 		t.Fatal(base, err)
 	}
-	if _, err := s.save(ctx, "a", msgs, &invalid); err != nil {
+	if _, err := s.save(ctx, "a", msgs, &invalid, 0); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.due(ctx, "a", 0)
@@ -215,7 +215,7 @@ func TestDeliveryAliasesAcrossStreams(t *testing.T) {
 	ctx := t.Context()
 	s := testDelivery(t, ":memory:")
 	for _, tc := range []struct{ chat, sender, mid, want string }{
-		{"1", "2", "cli", "cli"}, {"1", "2", "server", "cli"}, {"1", "2", "different", "different"},
+		{"1", "2", "cli", "client:1:2:cli"}, {"1", "2", "server", "client:1:2:cli"}, {"1", "2", "different", "different"},
 		{"1", "3", "server2", "server2"}, {"1", "3", "cli", "server2"}, {"3", "2", "server3", "server3"},
 	} {
 		got, err := canonicalMessageID(ctx, s.db, "login", tc.chat, tc.sender, "cli", tc.mid)
@@ -306,8 +306,8 @@ func TestSnapshotStoredBeforeReceiptLookup(t *testing.T) {
 		n++
 		return zalolib.LastMsgsBatch{Messages: []zalolib.LiveMessage{{ConversationID: "2002", SenderUID: "2002", MsgID: strconv.Itoa(n), Kind: zalolib.LiveKindText, Text: "text"}}}, nil
 	})
-	c.pollLiveOnce(t.Context(), poll, nil)
-	c.pollLiveOnce(t.Context(), poll, nil)
+	c.pollLiveOnce(t.Context(), poll, nil, 0)
+	c.pollLiveOnce(t.Context(), poll, nil, 0)
 	if lookups != 1 {
 		t.Fatal(lookups)
 	}
@@ -363,14 +363,14 @@ func TestDownloadRetriesOnlyTransientFailures(t *testing.T) {
 func TestReconnectOrdersSnapshotAndReplayTogether(t *testing.T) {
 	ctx := t.Context()
 	s := testDelivery(t, ":memory:")
-	if _, err := s.save(ctx, "a", nil, nil); err != nil {
+	if _, err := s.save(ctx, "a", nil, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	wake := make(chan struct{}, 1)
 	g := &recoveryGate{wake: wake}
 	g.set(true)
 	m := zalolib.LiveMessage{ConversationID: "g1", SenderUID: "2", MsgID: "later", TimestampMillis: 52916, Kind: zalolib.LiveKindText}
-	if _, err := s.save(ctx, "a", []zalolib.LiveMessage{m}, nil); err != nil {
+	if _, err := s.save(ctx, "a", []zalolib.LiveMessage{m}, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	client := &ZaloClient{connector: &ZaloConnector{delivery: s}, login: &bridgev2.UserLogin{UserLogin: &database.UserLogin{ID: "a"}}}
@@ -380,7 +380,7 @@ func TestReconnectOrdersSnapshotAndReplayTogether(t *testing.T) {
 	m.MsgID = "earlier"
 	m.TimestampMillis = 40049
 	cursor := "page"
-	if _, err := s.save(ctx, "a", []zalolib.LiveMessage{m}, &cursor); err != nil {
+	if _, err := s.save(ctx, "a", []zalolib.LiveMessage{m}, &cursor, 0); err != nil {
 		t.Fatal(err)
 	}
 	g.set(false)

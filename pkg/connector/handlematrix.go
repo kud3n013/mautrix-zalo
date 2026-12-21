@@ -113,7 +113,9 @@ func matrixMediaRequest(content *event.MessageEventContent, conversationID strin
 		}
 	case event.CapMsgVoice:
 		request.Kind = zalolib.SendVoice
-	case event.MsgFile, event.MsgAudio, event.MsgVideo, event.CapMsgGIF:
+	case event.MsgVideo:
+		request.Kind = zalolib.SendVideo
+	case event.MsgFile, event.MsgAudio, event.CapMsgGIF:
 		request.Kind = zalolib.SendFile
 	default:
 		return zalolib.SendRequest{}, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, content.MsgType)

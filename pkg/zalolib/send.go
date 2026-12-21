@@ -23,6 +23,7 @@ const (
 	SendPhoto   SendKind = "photo"
 	SendFile    SendKind = "file"
 	SendVoice   SendKind = "voice"
+	SendVideo   SendKind = "video"
 	// SendMedia is retained as a deliberately generic, unsupported kind. New
 	// callers must choose one of the concrete media kinds above.
 	SendMedia SendKind = "media"
@@ -235,7 +236,7 @@ func (r SendRequest) Validate() error {
 			}
 		}
 		return nil
-	case SendSticker, SendPhoto, SendFile, SendVoice:
+	case SendSticker, SendPhoto, SendFile, SendVoice, SendVideo:
 		return nil
 	case SendMedia:
 		return unsupported("generic media send kind")

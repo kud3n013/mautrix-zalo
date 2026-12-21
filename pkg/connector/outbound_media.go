@@ -37,7 +37,6 @@ import (
 // The RawFile contract is documented in study-zalo-web/MEDIA-SEND.md §§1–4,
 // bundle SHA256 434193af19766fb1fb8fe796898b856241bbbf2f92f2088b98c51ac29404eea0.
 // Use the HD photo_original endpoint and ordinary asyncfile for other files.
-// The fresh voice and video message contracts aren't established.
 // Use the PC uploader's 1 MiB chunks (ctdozlite/src/chat.rs,
 // send_attachment_ext). The legacy photo endpoint rejected the web
 // default of 256000 bytes with code 112 on multi-chunk photos.
@@ -107,8 +106,8 @@ func (s *liveSession) SendMedia(ctx context.Context, req zalolib.SendRequest, da
 				u.request.FileName = "sticker.webp"
 			}
 		}
-	case zalolib.SendVoice, zalolib.SendFile:
-		u.request.Kind = zalolib.SendFile
+	case zalolib.SendVoice, zalolib.SendVideo, zalolib.SendFile:
+		// Keep the original file available for fallback.
 	default:
 		return RemoteMessage{}, bridgev2.ErrUnsupportedMessageType
 	}
@@ -119,6 +118,17 @@ func (s *liveSession) SendMedia(ctx context.Context, req zalolib.SendRequest, da
 	u.request.FileName = name
 	if !validMediaService(u.host) {
 		return RemoteMessage{}, errors.New("zalo: missing file service")
+	}
+	if req.Kind == zalolib.SendVoice {
+		if native := u.voiceParams(ctx); native != nil {
+			sent, err := u.deliver(ctx, u.host, "forward", native)
+			if !errors.Is(err, errMediaRejected) {
+				return sent, err
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return RemoteMessage{}, err
+		}
 	}
 	return u.upload(ctx)
 }
@@ -245,6 +255,18 @@ func (u *mediaUpload) upload(ctx context.Context) (RemoteMessage, error) {
 		if utf8.RuneCountInString(ext) >= 7 {
 			ext = ""
 		}
+		if u.request.Kind == zalolib.SendVideo {
+			if native := u.videoParams(ctx, fileURL); native != nil {
+				sent, err := u.deliver(ctx, u.host, "forward", native)
+				// Only a definite refusal permits publishing the same upload as a file.
+				if !errors.Is(err, errMediaRejected) {
+					return sent, err
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return RemoteMessage{}, err
+			}
+		}
 		params["extension"], params["fileName"], params["fileUrl"] = ext, norm.NFC.String(u.request.FileName), fileURL
 		params["checksum"], params["checksumSha"], params["totalSize"] = hex.EncodeToString(checksum.Sum(nil)), "", u.size
 		params["fType"], params["fileCount"], params["fdata"] = 1, 0, "{}"
@@ -252,7 +274,9 @@ func (u *mediaUpload) upload(ctx context.Context) (RemoteMessage, error) {
 	return u.deliver(ctx, u.host, sendPath, params)
 }
 
-// No retries and no format changes after this call. Losing the response
+var errMediaRejected = errors.New("zalo: media send rejected")
+
+// Never retry a potentially accepted send. Losing the response
 // doesn't establish that Zalo failed to publish the message.
 func (u *mediaUpload) deliver(ctx context.Context, host, endpoint string, params map[string]any) (RemoteMessage, error) {
 	if !validMediaService(host) {
@@ -270,8 +294,8 @@ func (u *mediaUpload) deliver(ctx context.Context, host, endpoint string, params
 				return RemoteMessage{ID: mid, ChatID: u.request.ConversationID, SenderID: account.UserID, TimestampUnixMillis: time.Now().UnixMilli()}, nil
 			}
 		}
-		if decodeErr == nil && code != 0 {
-			return RemoteMessage{}, fmt.Errorf("zalo: media send rejected (%d)", code)
+		if decodeErr == nil && code != 0 && code != 1 && firstString(data, "msgId") == "" {
+			return RemoteMessage{}, fmt.Errorf("%w (%d)", errMediaRejected, code)
 		}
 	}
 	return RemoteMessage{}, bridgev2.WrapErrorInStatus(errors.New("zalo: media delivery unconfirmed")).
@@ -303,6 +327,9 @@ func (u *mediaUpload) postChunk(ctx context.Context, endpoint string, index, cou
 	params := map[string]any{
 		"totalChunk": count, "fileName": u.request.FileName, "clientId": json.Number(u.request.ClientID),
 		"totalSize": u.size, "imei": u.request.IMEI, "chunkId": index, u.destKey: u.dest,
+	}
+	if endpoint == "voice/upload" {
+		params["fileType"] = "aac"
 	}
 	raw, err := json.Marshal(params)
 	if err != nil {
@@ -375,7 +402,7 @@ func (m *mediaCompletions) listen() (<-chan map[string]any, func()) {
 func (s *liveSession) recordMediaControl(ctrl map[string]any) {
 	content, _ := ctrl["content"].(map[string]any)
 	kind := firstString(content, "act_type")
-	if kind != "file_done" && !(kind == "photo_success" && content["act"] == "photo") {
+	if kind != "file_done" && kind != "voice_aac_success" && !(kind == "photo_success" && content["act"] == "photo") {
 		return
 	}
 	d, _ := content["data"].(map[string]any)
@@ -383,6 +410,9 @@ func (s *liveSession) recordMediaControl(ctrl map[string]any) {
 		return
 	}
 	item := map[string]any{"fileId": content["fileId"], "url": d["url"]}
+	if kind == "voice_aac_success" {
+		item = map[string]any{"fileId": content["fileId"], "amr": d["5"], "aac": d["6"]}
+	}
 	if kind == "photo_success" {
 		item = map[string]any{"photoId": content["fileId"], "normalUrl": d["org"], "thumbUrl": d["thumb"], "hdUrl": d["hd"], "fileSize": d["fileSize"], "hdSize": d["hdSize"], "thumbSize": d["thumbSize"]}
 	}

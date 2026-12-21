@@ -1,7 +1,6 @@
 # Runtime image that copies a binary built by ./build.sh on the host.
 # Same entrypoint contract as the Dockerfile: no bbctl, no registration
-# generation, no proxy. ffmpeg is intentionally absent; this bridge does
-# not package sticker conversion.
+# generation, no proxy. FFmpeg provides native media preparation.
 
 ARG DOCKER_HUB="docker.io"
 
@@ -10,7 +9,7 @@ FROM ${DOCKER_HUB}/alpine:3.24
 ENV UID=1337 \
     GID=1337
 
-RUN apk add --no-cache su-exec ca-certificates olm bash jq curl
+RUN apk add --no-cache su-exec ca-certificates olm bash jq curl ffmpeg
 
 ARG EXECUTABLE=./mautrix-zalo
 COPY $EXECUTABLE /usr/bin/mautrix-zalo

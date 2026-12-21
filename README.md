@@ -17,7 +17,9 @@ When only a client ID is available, the bridge also uses the sender to distingui
 | Text | Live and phone history | DM and group sends |
 | Stickers | Animated GIF or WebP when available, then static image | Matching Zalo sticker, otherwise photo or file |
 | Images | Image, with thumbnail fallback | HD photo for decodable images, otherwise file |
-| Files, audio, video, voice | Matrix attachment where retrievable | Original file, including voice and video |
+| Video | Matrix video where retrievable | Inline H.264 MP4 with AAC or no audio, otherwise the original file |
+| Voice notes | Matrix voice note | AAC voice bubble for compatible recordings up to 1 MiB after conversion, otherwise the original file |
+| Files and other audio | Matrix attachment where retrievable | Original file |
 
 Media sends are experimental. The connector limits files to 100 MiB and only supports outgoing captions on photos. Unavailable downloads retain a notice with available metadata. Actual playback, animation and composer support depend on the clients.
 
@@ -213,7 +215,7 @@ Build only after `go.mod` and `cmd/mautrix-zalo` exist in the tree. No image is 
 docker build -t mautrix-zalo .
 ```
 
-`Dockerfile.ci` is the runtime stage for a binary you already built with `./build.sh`. The image does not install ffmpeg. The bridge converts horizontal Zalo PNG sticker strips into looping GIFs in Go, using the catalog frame duration. It keeps native GIF and animated WebP files intact. If animation is unavailable or the strip dimensions are invalid, it tries a static sticker.
+`Dockerfile.ci` is the runtime stage for a binary you already built with `./build.sh`. Both runtime images include FFmpeg. For native video and voice sends outside Docker, install ffmpeg and ffprobe with the fd protocol available. If preview generation or voice conversion fails, the bridge sends the original file. A lost send acknowledgment never triggers a second publication. The bridge converts horizontal Zalo PNG sticker strips into looping GIFs in Go, using the catalog frame duration. It keeps native GIF and animated WebP files intact. If animation is unavailable or the strip dimensions are invalid, it tries a static sticker.
 
 Mount the checked config at `/data/config.yaml`. The entrypoint `docker-run.sh` refuses to start when that file is missing, when `network:` was not merged, or when the file still contains `PLACEHOLDER`. It does not call bbctl, does not run `mautrix-zalo -e` or `mautrix-zalo -g`, and ignores a `registration.yaml` if one is lying next to the config. It creates `/data/logs`, then execs `mautrix-zalo -c /data/config.yaml` as uid 1337.
 

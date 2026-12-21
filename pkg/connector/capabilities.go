@@ -21,7 +21,7 @@ func (z *ZaloConnector) GetBridgeInfoVersion() (info, capabilities int) {
 }
 
 // Mark these paths partial: unknown stickers become photos and fresh
-// video/voice sends use ordinary files. Only photo sends carry captions.
+// video/voice sends can fall back to ordinary files. Only photo sends carry captions.
 func mediaFeatures(mime string, caption event.CapabilitySupportLevel) *event.FileFeatures {
 	return &event.FileFeatures{
 		MimeTypes: map[string]event.CapabilitySupportLevel{mime: event.CapLevelPartialSupport},

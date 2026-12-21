@@ -19,7 +19,7 @@ FROM alpine:3.24
 ENV UID=1337 \
     GID=1337
 
-RUN apk add --no-cache su-exec ca-certificates olm bash jq curl
+RUN apk add --no-cache su-exec ca-certificates olm bash jq curl ffmpeg
 
 COPY --from=builder /build/mautrix-zalo /usr/bin/mautrix-zalo
 COPY --from=builder /build/docker-run.sh /docker-run.sh

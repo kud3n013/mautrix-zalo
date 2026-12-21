@@ -285,7 +285,7 @@ func TestOutboundMediaCapabilities(t *testing.T) {
 		voice bool
 		kind  zalolib.SendKind
 	}{
-		{event.MsgAudio, false, zalolib.SendFile}, {event.MsgAudio, true, zalolib.SendVoice}, {event.MsgFile, false, zalolib.SendFile}, {event.MsgVideo, false, zalolib.SendFile}, {event.MsgImage, false, zalolib.SendPhoto}, {event.CapMsgSticker, false, zalolib.SendSticker},
+		{event.MsgAudio, false, zalolib.SendFile}, {event.MsgAudio, true, zalolib.SendVoice}, {event.MsgFile, false, zalolib.SendFile}, {event.MsgVideo, false, zalolib.SendVideo}, {event.MsgImage, false, zalolib.SendPhoto}, {event.CapMsgSticker, false, zalolib.SendSticker},
 	} {
 		c := &event.MessageEventContent{MsgType: tc.mt, URL: "mxc://matrix.test/id", Body: "attachment"}
 		if tc.voice {

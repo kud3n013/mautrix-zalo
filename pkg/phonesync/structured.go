@@ -7,18 +7,30 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 // History contains poll activity from individual senders. Use just the
 // question, never a voter list, selected option, or remote format string.
-func pollActivity(a Attach) (string, string) {
+func pollActivity(a Attach, content string) (string, string) {
 	var params struct {
-		Question string `json:"question"`
+		Question   string                   `json:"question"`
+		HighLights []struct{ Pos, Len int } `json:"highLights"`
 	}
 	if len(a.Params) > 256<<10 || json.Unmarshal([]byte(a.Params), &params) != nil {
 		return "", ""
 	}
 	q := strings.TrimSpace(params.Question)
+	// Phone sync can send a localized activity line instead of question.
+	// Its final highlight spans the question in UTF-16 code units. Verify
+	// both boundaries so no sender name or unrelated text is copied.
+	if q == "" && len(params.HighLights) > 0 && len(content) <= 16<<10 {
+		h := params.HighLights[len(params.HighLights)-1]
+		prefix, question, ok := strings.Cut(content, ": ")
+		if ok && h.Pos == len(utf16.Encode([]rune(prefix)))+2 && h.Len == len(utf16.Encode([]rune(question))) {
+			q = previewText(question)
+		}
+	}
 	if q == "" || len(q) > 8192 || strings.ContainsRune(q, 0) {
 		return "", ""
 	}
@@ -27,6 +39,12 @@ func pollActivity(a Attach) (string, string) {
 		return "system", "Voted in poll: " + q
 	case "create":
 		return "poll", q
+	case "share":
+		return "system", "Shared poll: " + q
+	case "close":
+		return "system", "Closed poll: " + q
+	case "update":
+		return "system", "Updated poll: " + q
 	default:
 		return "system", "Poll update: " + q
 	}

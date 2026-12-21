@@ -35,3 +35,32 @@ func TestStructuredHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestPhonePollHighlight(t *testing.T) {
+	ru := testRun(newResolver())
+	for _, tc := range []struct{ action, kind, body string }{
+		{"vote", "system", "Voted in poll: A: 🍜?"},
+		{"create", "poll", "A: 🍜?"},
+		{"share", "system", "Shared poll: A: 🍜?"},
+		{"update", "system", "Updated poll: A: 🍜?"},
+		{"close", "system", "Closed poll: A: 🍜?"},
+		{"", "system", "Poll update: A: 🍜?"},
+	} {
+		m := Message{MsgType: 26, SenderID: "1", ClientID: 1, Timestamp: 1, Content: "An 🐦: A: 🍜?", Meta: &MetaData{Attachs: []Attach{{Action: tc.action, Params: `{"pollId":42,"highLights":[{"pos":0,"len":5,"uid":"private"},{"pos":7,"len":6}]}`}}}}
+		got, reason := ru.normalizeMessage(m, "2", true)
+		if reason != keep || got.Kind != tc.kind || got.Text != tc.body {
+			t.Errorf("%q got %q %q", tc.action, got.Kind, got.Text)
+		}
+	}
+	for _, tc := range []struct{ params, content, want string }{
+		{`{"highLights":[{"pos":4,"len":3}]}`, "An: Ăn?", "Voted in poll: Ăn?"},
+		{`{"highLights":[{"pos":0,"len":2}]}`, "An: Ăn?", ""},
+		{`{"highLights":[{"pos":4,"len":2}]}`, "An: Ăn?", ""},
+		{`{"highLights":[{"pos":4,"len":3}]}`, "An: {x}", ""},
+		{`{"question":"Q","highLights":[{"pos":4,"len":3}]}`, "An: Ăn?", "Voted in poll: Q"},
+	} {
+		if _, text := pollActivity(Attach{Action: "vote", Params: tc.params}, tc.content); text != tc.want {
+			t.Errorf("got %q want %q", text, tc.want)
+		}
+	}
+}

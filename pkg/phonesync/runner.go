@@ -1172,7 +1172,7 @@ func (ru *run) normalizeMessage(m Message, localID string, group bool) (SyncedMe
 	case 18:
 		out.Kind, out.Text, out.MediaURL = "location", caption, att.Href
 	case 26:
-		out.Kind, out.Text = pollActivity(att)
+		out.Kind, out.Text = pollActivity(att, m.Content)
 		if out.Text == "" {
 			out.Kind, out.Text = "poll", caption
 		}

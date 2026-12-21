@@ -207,7 +207,13 @@ func (c *ZaloClient) drainInbox(ctx context.Context, gate *recoveryGate) error {
 			return nil
 		}
 		// Bound retries even when a portal can't be created or its queue is full.
-		res, err := s.db.Exec(ctx, "UPDATE zalo_inbox SET retry=$4 WHERE login_id=$1 AND chat=$2 AND mid=$3 AND retry<=$5 AND payload<>''", login, m.ConversationID, m.ID(), now+30, now)
+		lease := now + 30
+		// A media GET can take two minutes and be retried once. Avoid
+		// piling duplicate tasks into the portal while a transfer is active.
+		if m.Kind.IsMedia() || m.Kind == zalolib.LiveKindSticker {
+			lease = now + 300
+		}
+		res, err := s.db.Exec(ctx, "UPDATE zalo_inbox SET retry=$4 WHERE login_id=$1 AND chat=$2 AND mid=$3 AND retry<=$5 AND payload<>''", login, m.ConversationID, m.ID(), lease, now)
 		if err != nil {
 			return err
 		}
@@ -267,6 +273,9 @@ func (c *ZaloClient) dispatchLive(ctx context.Context, m zalolib.LiveMessage) er
 		return s.complete(ctx, login, m)
 	}
 	msg := evt.(*simplevent.Message[*zalolib.LiveMessage])
+	if m.Kind.IsMedia() || m.Kind == zalolib.LiveKindSticker {
+		msg.ConvertMessageFunc = c.convertQueuedMessage
+	}
 	msg.PostHandleFunc = func(ctx context.Context, _ *bridgev2.Portal) {
 		// QueueRemoteEvent can succeed before Matrix has accepted the event.
 		if ok, err := mapped(ctx); err == nil && ok {

@@ -56,7 +56,7 @@ func convertLiveSticker(ctx context.Context, up mediaUploader, roomID id.RoomID,
 	fileName := liveMediaFileName(msg, mimeType)
 	mxc, file, err := uploadAttachment(ctx, up, roomID, data, fileName, mimeType)
 	if err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to upload Zalo sticker to Matrix")
+		zerolog.Ctx(ctx).Warn().Msg("Failed to upload Zalo sticker to Matrix")
 		return noticePart(liveStickerLabel + " was not bridged: Matrix upload failed")
 	}
 	content := &event.MessageEventContent{

@@ -101,7 +101,9 @@ func (c *ZaloClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 				zerolog.Ctx(ctx).Warn().Err(err).Str("message_id", rows[i].MsgID).Msg("Skipping malformed phone history message")
 				continue
 			}
-			byID[string(msg.ID)] = msg
+			if msg != nil {
+				byID[string(msg.ID)] = msg
+			}
 		}
 	}
 	// Live sessions already consume the account-wide stream. ListMessages
@@ -172,9 +174,11 @@ func (c *ZaloClient) fetchCatchup(ctx context.Context, store *historyStore, port
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		resp.Messages = append(resp.Messages, msg)
+		if msg != nil {
+			resp.Messages = append(resp.Messages, msg)
+		}
 	}
-	if more {
+	if more && len(resp.Messages) > 0 {
 		// bridgev2 ignores HasMore for forward requests. It can also invoke
 		// CompleteCallback on a deduplicated batch. Require durable progress
 		// before requesting another page through the same portal queue.
@@ -224,7 +228,9 @@ func (c *ZaloClient) fetchOlder(ctx context.Context, store *historyStore, loginI
 			zerolog.Ctx(ctx).Warn().Err(err).Str("message_id", row.MsgID).Msg("Skipping malformed phone history message")
 			continue
 		}
-		converted = append(converted, msg)
+		if msg != nil {
+			converted = append(converted, msg)
+		}
 	}
 	resp := &bridgev2.FetchMessagesResponse{Messages: converted, HasMore: more, Forward: false, AggressiveDeduplication: true}
 	if len(rows) > 0 {
@@ -297,6 +303,16 @@ func (c *ZaloClient) historyBackfillMessage(ctx context.Context, portal *bridgev
 		// Use the bot to upload to hungryserv. Passing the destination room
 		// makes bridgev2 encrypt the attachment when needed.
 		up = c.login.Bridge.Bot
+	}
+	// A phone import can overlap live recovery. Leave delivery to the inbox
+	// so a history placeholder cannot consume a pending attachment's ID.
+	kind := zalolib.LiveKind(row.Kind)
+	if (kind.IsMedia() || kind == zalolib.LiveKindSticker) && c.connector != nil && c.connector.delivery != nil {
+		var pending bool
+		err := c.connector.delivery.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM zalo_inbox WHERE login_id=$1 AND chat=$2 AND mid=$3 AND payload<>'')", c.loginID(), row.ChatID, row.MsgID).Scan(&pending)
+		if err != nil || pending {
+			return nil, err
+		}
 	}
 	part := convertHistoryRow(ctx, up, portalRoomID(portal), row, c.mediaFetch(row.StickerCatID, row.StickerID))
 	sentAt := unixMillis(row.Timestamp)
@@ -496,7 +512,7 @@ var liveMediaFetch mediaFetcher = func(ctx context.Context, rawURL string) ([]by
 		return nil, "", &mediaDownloadError{reason: downloadFailureReason(err)}
 	}
 	if resp.StatusCode != 200 {
-		return nil, "", &mediaDownloadError{reason: fmt.Sprintf("HTTP %d", resp.StatusCode)}
+		return nil, "", &mediaDownloadError{status: resp.StatusCode, reason: fmt.Sprintf("HTTP %d", resp.StatusCode)}
 	}
 	if len(resp.Body) > maxLiveMediaBytes {
 		return nil, "", errLiveMediaTooLarge
@@ -511,7 +527,10 @@ var liveMediaFetch mediaFetcher = func(ctx context.Context, rawURL string) ([]by
 }
 
 // Never log the underlying request, redirect targets or signed path.
-type mediaDownloadError struct{ reason string }
+type mediaDownloadError struct {
+	reason string
+	status int
+}
 
 const (
 	downloadTimeout     = "timeout"
@@ -702,7 +721,7 @@ func convertLiveMedia(ctx context.Context, up mediaUploader, roomID id.RoomID, m
 	fileName := liveMediaFileName(msg, mimeType)
 	mxc, file, err := uploadAttachment(ctx, up, roomID, data, fileName, mimeType)
 	if err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Str("wire_type", msg.WireType).Msg("Failed to upload Zalo media to Matrix")
+		zerolog.Ctx(ctx).Warn().Str("wire_type", msg.WireType).Msg("Failed to upload Zalo media to Matrix")
 		return noticePart(label + " was not bridged: Matrix upload failed")
 	}
 	content := &event.MessageEventContent{

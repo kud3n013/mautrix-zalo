@@ -349,6 +349,14 @@ func (c *ZaloClient) liveMessageEvent(msg zalolib.LiveMessage) (bridgev2.RemoteE
 }
 
 func (c *ZaloClient) convertLiveMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, msg *zalolib.LiveMessage) (*bridgev2.ConvertedMessage, error) {
+	return c.renderMessage(ctx, portal, intent, msg, nil)
+}
+
+func (c *ZaloClient) convertQueuedMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, msg *zalolib.LiveMessage) (*bridgev2.ConvertedMessage, error) {
+	return c.renderMessage(ctx, portal, intent, msg, c.connector.delivery)
+}
+
+func (c *ZaloClient) renderMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, msg *zalolib.LiveMessage, inbox *deliveryStore) (*bridgev2.ConvertedMessage, error) {
 	if msg == nil {
 		return nil, fmt.Errorf("zalo: live message is nil")
 	}
@@ -362,6 +370,9 @@ func (c *ZaloClient) convertLiveMessage(ctx context.Context, portal *bridgev2.Po
 	fetch := liveMediaFetch
 	if msg.Sticker != nil && c != nil {
 		fetch = c.mediaFetch(msg.Sticker.CatID, msg.Sticker.ID)
+	}
+	if inbox != nil && uploader != nil {
+		return inbox.convertQueuedMedia(ctx, c.loginID(), uploader, roomID, *msg, fetch)
 	}
 	part := convertLivePart(ctx, uploader, roomID, *msg, fetch)
 	return &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}}, nil

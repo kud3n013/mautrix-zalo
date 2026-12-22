@@ -38,6 +38,8 @@ type recallSend struct {
 	as      id.UserID
 	redacts id.EventID
 	body    string
+	// unmarked asks the client not to show that a message was deleted.
+	unmarked bool
 }
 
 type recallIntent struct {
@@ -79,7 +81,7 @@ func (i recallIntent) SendMessage(_ context.Context, _ id.RoomID, _ event.Type, 
 	sent := recallSend{as: i.mxid}
 	switch c := content.Parsed.(type) {
 	case *event.RedactionEventContent:
-		sent.redacts = c.Redacts
+		sent.redacts, sent.unmarked = c.Redacts, c.DontRenderPlaceholder
 	case *event.MessageEventContent:
 		sent.body = c.Body
 	}
@@ -235,7 +237,7 @@ func TestIncomingRecallRemovesOnlyItsTarget(t *testing.T) {
 		b.put(chat, provisional, "2002", "@zalo_2002:test", "$early")
 
 		b.receive(recallItem("1", chat, "2002", zalolib.LiveRecall{MsgID: "555", CliMsgID: "41", SenderUID: "2002"}))
-		if got := b.matrix.sent; len(got) != 1 || got[0].redacts != "$peer" || got[0].as != "@zalo_2002:test" {
+		if got := b.matrix.sent; len(got) != 1 || got[0].redacts != "$peer" || got[0].as != "@zalo_2002:test" || got[0].unmarked {
 			t.Fatalf("%s: %+v", chat, got)
 		}
 		// Own message recalled on the phone, then one known only by client id.
@@ -260,8 +262,67 @@ func TestAdminRemovalRedactsAsTheAuthor(t *testing.T) {
 	b.put("g42", "555", "2002", "@zalo_2002:test", "$m")
 	item := recallItem("1", "g42", "3003", zalolib.LiveRecall{MsgID: "555", SenderUID: "2002"})
 	b.receive(item)
-	if got := b.matrix.sent; len(got) != 1 || got[0].redacts != "$m" || got[0].as != "@zalo_2002:test" {
+	if got := b.matrix.sent; len(got) != 1 || got[0].redacts != "$m" || got[0].as != "@zalo_2002:test" || got[0].unmarked {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func deleteItem(n, chat string, target zalolib.LiveRecall) zalolib.LiveMessage {
+	item := recallItem(n, chat, "9999", target)
+	item.WireType, item.Recall.OnlyForMe = zalolib.WireTypeDelete, true
+	return item
+}
+
+func TestDeleteForMeIsNotARecall(t *testing.T) {
+	for _, chat := range []string{"2002", "g42"} {
+		b := newRecallBridge(t)
+		calls := b.serve(func(string, map[string]any) (string, error) { return `{"error_code":0}`, nil })
+		b.put(chat, "555", "2002", "@zalo_2002:test", "$peer")
+		b.put(chat, "556", "9999", "@u:test", "$mine")
+		b.put(chat, "557", "2002", "@zalo_2002:test", "$other")
+		b.receive(deleteItem("1", chat, zalolib.LiveRecall{MsgID: "555", CliMsgID: "41", SenderUID: "2002"}))
+		b.receive(deleteItem("2", chat, zalolib.LiveRecall{MsgID: "556", CliMsgID: "42", SenderUID: "9999"}))
+		if got := b.matrix.redacted(); !slices.Equal(got, []id.EventID{"$peer", "$mine"}) || len(b.matrix.sent) != 2 {
+			t.Fatalf("%s: %+v", chat, b.matrix.sent)
+		}
+		// Neither author took anything back, and no deleted marker is shown.
+		for _, sent := range b.matrix.sent {
+			if sent.as != "@bot:test" || !sent.unmarked {
+				t.Fatalf("%s: shown as a recall: %+v", chat, sent)
+			}
+		}
+		// It stays away, and Zalo is not asked to do anything.
+		b.receive(textItem(chat, "2002", "555", "41"), textItem(chat, "9999", "556", "42"))
+		if n, err := b.connector.history.Insert(t.Context(), "9999", []phonesync.SyncedMessage{{ThreadID: chat, MsgID: "555", CliMsgID: "41", SenderID: "2002", Timestamp: 1, Kind: "text", Text: "x"}}); err != nil || n != 0 {
+			t.Fatal(n, err)
+		}
+		if *calls != 0 || len(b.matrix.sent) != 2 || b.pending() != 0 || b.count("SELECT COUNT(*) FROM message") != 1 {
+			t.Fatalf("%s: %d calls, %+v, %d pending", chat, *calls, b.matrix.sent, b.pending())
+		}
+		if b.count("SELECT COUNT(*) FROM zalo_recall WHERE only_me") != 2 {
+			t.Fatal("stored as a recall")
+		}
+	}
+}
+
+func TestDeleteForMeDoesNotReplaceARecall(t *testing.T) {
+	b := newRecallBridge(t)
+	b.alias("2002", "9999", "41", "555")
+	b.put("2002", "555", "9999", "@u:test", "$mine")
+	calls := b.serve(func(string, map[string]any) (string, error) { return `{"error_code":0}`, nil })
+	target := zalolib.LiveRecall{MsgID: "555", CliMsgID: "41", SenderUID: "9999"}
+	cursor := "c"
+	if _, err := b.connector.delivery.save(t.Context(), "9999", []zalolib.LiveMessage{deleteItem("1", "2002", target)}, &cursor, 0); err != nil {
+		t.Fatal(err)
+	}
+	// The recipient still has the message, so deleting it in Beeper must recall it.
+	if err := b.remove("2002", "555"); err != nil || *calls != 1 {
+		t.Fatal("recall was skipped", err, *calls)
+	}
+	// A later delete-for-me cannot turn the recall back into a local removal.
+	b.receive(deleteItem("2", "2002", target))
+	if b.count("SELECT COUNT(*) FROM zalo_recall WHERE NOT only_me") != 1 || b.count("SELECT COUNT(*) FROM zalo_recall") != 1 || b.pending() != 0 {
+		t.Fatal("the recall was downgraded")
 	}
 }
 
@@ -541,11 +602,18 @@ func TestSendRecallReportsFailures(t *testing.T) {
 		b := newRecallBridge(t)
 		b.alias("2002", "9999", "41", "555")
 		b.put("2002", "555", "9999", "@u:test", "$mine")
-		calls := b.serve(func(string, map[string]any) (string, error) { return tc.reply, tc.err })
+		var paths []string
+		calls := b.serve(func(path string, _ map[string]any) (string, error) {
+			paths = append(paths, path)
+			return tc.reply, tc.err
+		})
 		err := b.remove("2002", "555")
 		var status bridgev2.MessageStatus
 		if !errors.As(err, &status) || status.Status != event.MessageStatusFail || !strings.Contains(err.Error(), tc.text) || *calls != 1 {
 			t.Fatalf("%s: %v, %d calls", name, err, *calls)
+		}
+		if len(paths) != 1 || paths[0] != "/api/message/undo" {
+			t.Fatalf("%s: a failed recall was replaced by %v", name, paths)
 		}
 		if len(b.matrix.sent) != 1 || !strings.Contains(b.matrix.sent[0].body, tc.text) || b.matrix.sent[0].as != "@bot:test" {
 			t.Fatalf("%s: %+v", name, b.matrix.sent)

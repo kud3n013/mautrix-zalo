@@ -3,6 +3,7 @@ package zalolib
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 )
@@ -11,12 +12,15 @@ import (
 // its own msgId, which is not the id of the message it removes.
 const RecallIDPrefix = "recall:"
 
-// LiveRecall names the message that was removed for everyone. SenderUID wrote
-// that message, which in a chat.delete is not the person who removed it.
+// LiveRecall names the message that was removed. SenderUID wrote that message,
+// which in a chat.delete is not always the person who removed it.
 type LiveRecall struct {
 	MsgID     string
 	CliMsgID  string
 	SenderUID string
+	// OnlyForMe marks a message that this account deleted for itself. It is
+	// not a recall: everyone else still has the message.
+	OnlyForMe bool `json:",omitempty"`
 }
 
 // chat.delete values from the web client. Without actionType 1 the message is
@@ -73,7 +77,12 @@ func parseRecalls(item LiveMessage, raw json.RawMessage, selfUID string) []LiveM
 		out = append(out, msg)
 	}
 	if len(out) == 0 {
-		item.Unsupported = "deletion that is not for everyone"
+		// The codes go to the log, because no real chat.delete was seen yet.
+		item.Unsupported = "deletion without a message to remove"
+		if len(entries) > 0 {
+			obj := contentObject(entries[0])
+			item.Unsupported += fmt.Sprintf(" (type %q, actionType %q)", recallTargetID(obj["type"]), recallTargetID(obj["actionType"]))
+		}
 		return []LiveMessage{item}
 	}
 	return out
@@ -81,12 +90,17 @@ func parseRecalls(item LiveMessage, raw json.RawMessage, selfUID string) []LiveM
 
 func parseDeleteEntry(item LiveMessage, obj map[string]json.RawMessage, selfUID string) (LiveMessage, bool) {
 	kind := wireID(obj["type"])
-	if wireID(obj["actionType"]) != deleteForEveryone || (kind != deleteOneMessage && kind != deleteGroupMessage) {
+	if kind != deleteOneMessage && kind != deleteGroupMessage {
+		return LiveMessage{}, false
+	}
+	// What someone else deleted only for themselves is still in this account.
+	onlyForMe := wireID(obj["actionType"]) != deleteForEveryone
+	if onlyForMe && !item.FromSelf {
 		return LiveMessage{}, false
 	}
 	isSelf := func(id string) bool { return id == SelfUID || (selfUID != "" && id == selfUID) }
 	from, to := wireID(obj["uidFrom"]), wireID(obj["uidTo"])
-	target := LiveRecall{MsgID: recallTargetID(obj["globalDelMsgId"]), CliMsgID: recallTargetID(obj["clientDelMsgId"]), SenderUID: from}
+	target := LiveRecall{MsgID: recallTargetID(obj["globalDelMsgId"]), CliMsgID: recallTargetID(obj["clientDelMsgId"]), SenderUID: from, OnlyForMe: onlyForMe}
 	if isSelf(from) {
 		target.SenderUID = selfUID
 	}

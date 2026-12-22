@@ -27,11 +27,12 @@ import (
 
 // zalo_recall remembers every recalled message, so that a late copy from the
 // inbox or the phone history isn't bridged. applied is set once nothing is
-// left to remove from Matrix.
+// left to remove from Matrix. only_me marks a message that the user deleted
+// for themselves: it is kept out in the same way, but it was not recalled.
 const recallSchema = `CREATE TABLE IF NOT EXISTS zalo_recall (
  login_id TEXT NOT NULL, chat TEXT NOT NULL, server_id TEXT NOT NULL,
  sender TEXT NOT NULL, client_id TEXT NOT NULL, seen BIGINT NOT NULL,
- applied BOOLEAN NOT NULL DEFAULT false,
+ applied BOOLEAN NOT NULL DEFAULT false, only_me BOOLEAN NOT NULL DEFAULT false,
  PRIMARY KEY(login_id,chat,server_id,sender,client_id))`
 
 const (
@@ -73,9 +74,10 @@ func liveIdentity(m zalolib.LiveMessage) recallIdentity {
 // saveRecall runs inside the caller's transaction. The stored phone copy goes
 // too: backfill imports every stored row that has no Matrix message.
 func saveRecall(ctx context.Context, db *dbutil.Database, login, chat string, r zalolib.LiveRecall, applied bool) error {
-	if _, err := db.Exec(ctx, `INSERT INTO zalo_recall(login_id,chat,server_id,sender,client_id,seen,applied)
- VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(login_id,chat,server_id,sender,client_id)
- DO UPDATE SET applied=zalo_recall.applied OR excluded.applied`, login, chat, r.MsgID, r.SenderUID, r.CliMsgID, time.Now().UnixMilli(), applied); err != nil {
+	if _, err := db.Exec(ctx, `INSERT INTO zalo_recall(login_id,chat,server_id,sender,client_id,seen,applied,only_me)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(login_id,chat,server_id,sender,client_id)
+ DO UPDATE SET applied=zalo_recall.applied OR excluded.applied, only_me=zalo_recall.only_me AND excluded.only_me`,
+		login, chat, r.MsgID, r.SenderUID, r.CliMsgID, time.Now().UnixMilli(), applied, r.OnlyForMe); err != nil {
 		return err
 	}
 	ids, err := recallCandidates(ctx, db, login, chat, r)
@@ -117,11 +119,12 @@ func recallCandidates(ctx context.Context, db *dbutil.Database, login, chat stri
 }
 
 type recallState struct {
-	found, applied bool
-	seen           time.Time
+	// found covers both kinds of removal, everyone only a recall.
+	found, applied, everyone bool
+	seen                     time.Time
 }
 
-// recalled reports whether a message was recalled, using the same matching
+// recalled reports whether a message was removed, using the same matching
 // rules as recallCandidates. A copy without a server id may have been stored
 // with one before.
 func recalled(ctx context.Context, db *dbutil.Database, login string, m recallIdentity) (recallState, error) {
@@ -129,14 +132,15 @@ func recalled(ctx context.Context, db *dbutil.Database, login string, m recallId
 	if server == m.clientID {
 		server = ""
 	}
-	var count, applied, seen int64
-	err := db.QueryRow(ctx, `SELECT COUNT(*),COALESCE(SUM(CASE WHEN applied THEN 1 ELSE 0 END),0),COALESCE(MIN(seen),0)
+	var count, applied, everyone, seen int64
+	err := db.QueryRow(ctx, `SELECT COUNT(*),COALESCE(SUM(CASE WHEN applied THEN 1 ELSE 0 END),0),
+ COALESCE(SUM(CASE WHEN only_me THEN 0 ELSE 1 END),0),COALESCE(MIN(seen),0)
  FROM zalo_recall WHERE login_id=$1 AND chat=$2 AND
  (($3<>'' AND server_id=$3) OR ($4<>'' AND $5<>'' AND sender=$4 AND client_id=$5 AND ($3='' OR server_id=''))
  OR ($3='' AND server_id<>'' AND server_id=(SELECT a.server_id FROM zalo_message_alias a
   WHERE a.login_id=$1 AND a.chat=$2 AND a.sender=$4 AND a.client_id=$5)))`,
-		login, m.chat, server, m.sender, m.clientID).Scan(&count, &applied, &seen)
-	return recallState{count > 0, applied > 0, time.UnixMilli(seen)}, err
+		login, m.chat, server, m.sender, m.clientID).Scan(&count, &applied, &everyone, &seen)
+	return recallState{count > 0, applied > 0, everyone > 0, time.UnixMilli(seen)}, err
 }
 
 // bridgedRecallTarget returns the Matrix copy of a recalled message, or nil.
@@ -206,7 +210,10 @@ func (c *ZaloClient) dispatchRecall(ctx context.Context, m zalolib.LiveMessage) 
 }
 
 // recallEvent has no sender on purpose: bridgev2 then redacts as whoever sent
-// the message, which also covers a message removed by a group admin.
+// the message, which also covers a message removed by a group admin. A recall
+// leaves the client's deleted marker. A message that the user deleted only for
+// themselves is redacted by the bot without one, because Zalo shows none and
+// the author did not take the message back.
 func recallEvent(m zalolib.LiveMessage, key networkid.PortalKey, target networkid.MessageID) *simplevent.MessageRemove {
 	return &simplevent.MessageRemove{
 		EventMeta: simplevent.EventMeta{
@@ -214,10 +221,12 @@ func recallEvent(m zalolib.LiveMessage, key networkid.PortalKey, target networki
 			PortalKey: key,
 			Timestamp: liveTime(m.TimestampMillis),
 			LogContext: func(log zerolog.Context) zerolog.Context {
-				return log.Str("chat_id", m.ConversationID).Str("recall_id", m.ID()).Str("target_id", string(target))
+				return log.Str("chat_id", m.ConversationID).Str("recall_id", m.ID()).Str("target_id", string(target)).Bool("only_for_me", m.Recall.OnlyForMe)
 			},
 		},
-		TargetMessage: target,
+		TargetMessage:   target,
+		OnlyForMe:       m.Recall.OnlyForMe,
+		HidePlaceholder: m.Recall.OnlyForMe,
 	}
 }
 
@@ -270,10 +279,11 @@ func (c *ZaloClient) recallOwnMessage(ctx context.Context, msg *bridgev2.MatrixM
 	if err != nil {
 		return err
 	}
-	// The message is already gone on Zalo when its recall came in first.
+	// The message is already gone on Zalo when its recall came in first. One
+	// that was only deleted for this account is still there for the others.
 	if state, err := recalled(ctx, s.db, login, recallIdentity{string(chat), self, recall.CliMsgID, recall.MsgID}); err != nil {
 		return err
-	} else if state.found {
+	} else if state.everyone {
 		return nil
 	}
 	if err = sender.recallMessage(ctx, string(chat), recall, nextClientID()); err != nil {
@@ -335,7 +345,9 @@ func (c *ZaloClient) explainFailedRecall(ctx context.Context, portal *bridgev2.P
 
 // recallMessage follows undoMessage in the web client: command 11281 for a
 // direct chat and 11192 for a group. It makes one attempt, because a repeat of
-// a recall that did work would come back as a refusal.
+// a recall that did work would come back as a refusal. A refusal is final:
+// /api/message/delete and /api/group/deletemsg are other actions, and with
+// onlyMe 1 they would hide the message here while the recipient keeps it.
 func (s *liveSession) recallMessage(ctx context.Context, chatID string, target zalolib.LiveRecall, clientID string) error {
 	payload := map[string]any{"msgId": target.MsgID, "cliMsgIdUndo": target.CliMsgID, "clientId": json.Number(clientID)}
 	s.mu.RLock()

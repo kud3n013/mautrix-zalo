@@ -44,7 +44,7 @@ var roomCaps = &event.RoomFeatures{
 	Reply:               event.CapLevelPartialSupport, // text replies only
 	Thread:              event.CapLevelRejected,
 	Edit:                event.CapLevelRejected,
-	Delete:              event.CapLevelPartialSupport, // own messages only
+	Delete:              event.CapLevelPartialSupport, // own messages only, as a recall; a redaction never says "only for me"
 	Reaction:            event.CapLevelFullySupported,
 	AllowedReactions:    zalolib.SupportedReactions(),
 	Poll:                event.CapLevelRejected,

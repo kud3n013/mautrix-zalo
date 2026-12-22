@@ -24,6 +24,7 @@ An item is done when it passes the checks in the [development guide](docs/develo
 | Needs live check | Quoted replies | Both | Known | Built for direct and group chats, and for history from the next phone transfer. Only a text message can quote from Beeper. Confirmed in both directions in a group. Still to confirm: a reply from Beeper in a direct chat, which uses another endpoint. Zalo reports success even for a wrong quote, so check it in the Zalo app. History imported by earlier builds has no quotes. |
 | Needs live check | Recalled messages | Zalo to Beeper | Known | Built for direct and group chats, for your own messages from another device too. The original is removed and is not imported from phone history later. Zalo has sent one real recall in a group, to an earlier build. Still to confirm: that the removal shows in Beeper. A removal by a group admin follows the web client's code only; no real one has been seen. |
 | Needs live check | Recall own message | Beeper to Zalo | Known | Built for direct and group chats. A refusal is reported in the chat. Zalo may report success without recalling anything, so check it in the Zalo app. The time limit is set by the server and still unknown; the web client falls back to 5 minutes. |
+| Needs live check | Message deleted only for me | Zalo to Beeper | Known | Built for single messages in direct and group chats, following the web client's code. No real one has been seen. It removes only your copy. Cleared chats are ignored. |
 | Open | Mentions | Both | Partial | Group chats only. |
 | Open | Read receipts | Beeper to Zalo | Known | The handler exists but the session returns "not implemented". Others can see when you read a message, so make it optional. |
 | Open | Typing | Beeper to Zalo, then incoming | Known | Lowest priority in this group. |
@@ -46,6 +47,7 @@ Polls belong to group chats. Synced history shows them as text.
 ## Not planned
 
 - **Calls.** The bridge shows a call notice and does not carry audio or video.
+- **Delete only for me, from Beeper to Zalo.** A bridge receives the same event as for deleting for everyone, so it cannot tell the two apart. Deleting in Beeper through the bridge means recall.
 - **End-to-end encrypted Zalo chats.**
 - **Editing and threads.** No Zalo equivalent has been identified. Beeper is told they are unavailable.
 - **Complete group member lists, for now.** Beeper may show a member as joining the first time they write or react.

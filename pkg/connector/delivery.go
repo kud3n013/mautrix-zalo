@@ -167,6 +167,11 @@ func (c *ZaloClient) ingest(ctx context.Context, b zalolib.LastMsgsBatch, cursor
 		return false, err
 	}
 	c.indexLiveBatch(b)
+	for _, m := range b.Messages {
+		if m.Kind == zalolib.LiveKindRecall && m.Recall == nil {
+			c.login.Log.Debug().Str("recall_id", m.ID()).Bool("from_self", m.FromSelf).Str("reason", m.Unsupported).Msg("Zalo removal changes nothing")
+		}
+	}
 	select {
 	case wake <- struct{}{}:
 	default:

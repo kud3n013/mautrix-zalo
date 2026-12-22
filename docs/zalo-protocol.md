@@ -56,7 +56,20 @@ Text that quotes a message uses `/api/message/quote` (command 11771) on the chat
 
 An incoming item carries `quote` with `globalMsgId`, `cliMsgId` and `msg`. Sync V2 has the same data in the message metadata.
 
-## Recalled messages
+## Recalled and deleted messages
+
+Recall and delete are separate actions in Zalo. A recall (thu hồi) removes a message for everyone and leaves a visible mark. A delete normally hides it only for the person who deleted it, without a mark, and everyone else keeps it.
+
+| | Recall | Delete for me | Admin delete for everyone |
+| --- | --- | --- | --- |
+| Request | `/api/message/undo`, `/api/group/undomsg` | `/api/message/delete`, `/api/group/deletemsg` with `onlyMe: 1` | the same delete endpoints with `onlyMe: 0` |
+| Incoming item | `chat.undo` | `chat.delete`, `actionType` not 1 | `chat.delete`, `actionType` 1 |
+| In Beeper | removed, with the client's deleted marker | removed only for this account, without a marker | removed, with the client's deleted marker |
+| Sent by the bridge | yes, for your own messages | never | never |
+
+`onlyMe` and `actionType` have opposite meanings for the value 1. The bridge never calls a delete endpoint, and a refused recall does not fall back to one: `onlyMe: 1` would hide the message here while the recipient keeps it.
+
+### Recall
 
 These shapes come from the current Zalo web client. A second client implementation uses the same requests, and also sends `imei` in direct chats.
 
@@ -71,9 +84,17 @@ A non-zero `error_code` or a negative `data.status` is a refusal. Code 211 means
 
 An incoming recall is an ordinary queue item with `msgType: "chat.undo"` and its own `msgId`. Its content is `{globalMsgId, cliMsgId, srcId, destId}`. The server ID decides the target. The client ID counts only for the same sender, and only while one side has no server ID. A usable `destId` replaces the conversation from the item's outer fields.
 
-A group admin's removal is `msgType: "chat.delete"` with a list of `{uidFrom, uidTo, globalDelMsgId, clientDelMsgId, type, actionType, destId}`. `uidFrom` is the author. The bridge acts only on `actionType` 1 (for everyone) with `type` 1 or 3 (one message). Deletions for this account only and cleared conversations change nothing in Beeper and leave no notice.
+### Delete
 
-Recall items get the ID `recall:<msgId>` in `zalo_inbox`. The same transaction records the target in `zalo_recall` and deletes its `zalo_phone_history` row. Later copies from the socket, the snapshot or the phone are checked against `zalo_recall` and skipped. A recall whose target is not in Beeper waits up to 30 minutes, in case a copy is already on its way, and then ends. Sync V2 recall records (types 36 and 33) are still skipped, because their target fields are not known.
+`msgType: "chat.delete"` carries a list of `{uidFrom, uidTo, globalDelMsgId, clientDelMsgId, type, actionType, destId}`. The item's own `uidFrom` is the person who deleted, and the entry's `uidFrom` is the author. `type` 1 or 3 is one message, 2 or 4 a whole conversation. The web client treats `actionType` 1 as a deletion for everyone and any other value as one for this account only. It rewrites the first kind locally to `chat.delete.everyone`; nothing shows that the server sends that type.
+
+The bridge handles only single messages. It applies a deletion for this account only when the item comes from this account, so a message that someone else deleted for themselves stays. Cleared conversations change nothing in Beeper. No real `chat.delete` has been seen yet, so ignored ones are written to the debug log with their `type` and `actionType`.
+
+From Beeper, a bridge receives only an ordinary redaction. The Matrix event has no field for "only for me", and the bridge for X notes that Beeper handles that choice locally. The bridge therefore treats a redaction as a recall and does not advertise `delete_for_me`.
+
+### Storage
+
+Both kinds of item get the ID `recall:<msgId>` in `zalo_inbox`. The same transaction records the target in `zalo_recall` and deletes its `zalo_phone_history` row. `only_me` marks a deletion for this account, which never counts as a recall. Later copies from the socket, the snapshot or the phone are checked against `zalo_recall` and skipped. A recall whose target is not in Beeper waits up to 30 minutes, in case a copy is already on its way, and then ends. Sync V2 recall records (types 36 and 33) are still skipped, because their target fields are not known.
 
 ## Attachments
 

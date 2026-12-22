@@ -1444,6 +1444,7 @@ func serviceMapFrom(data map[string]any) ServiceMap {
 	set(&result.CloudMessage, "group_cloud_message")
 	set(&result.ZWID, "zwid")
 	set(&result.SyncAction, "sync_action")
+	set(&result.Reaction, "reaction")
 	if values := stringSlice(data["zpw_chts_new"]); len(values) > 0 {
 		result.LPChat = values
 	}

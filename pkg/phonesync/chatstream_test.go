@@ -268,3 +268,54 @@ func TestResumeInterruptedBurst(t *testing.T) {
 		t.Fatal(saved)
 	}
 }
+
+func TestReactionQueues(t *testing.T) {
+	auth := map[string]any{"encrypt": 0, "data": `{"error_code":0,"data":{"ctrl_qCmds":[{"cmd":603,"subCmd":0},{"cmd":610,"subCmd":1},{"cmd":611,"subCmd":1}]}}`}
+	react := func(id string) map[string]any {
+		return map[string]any{"msgId": id, "uidFrom": "21", "idTo": "0", "msgType": "chat.reaction", "content": map[string]any{
+			"rIcon": "/-strong", "rType": 3, "rMsg": []any{map[string]any{"gMsgID": "9", "cMsgID": 8}}}}
+	}
+	run := func(enabled bool, sinkErr error) (*scriptedSocket, []string) {
+		conn := &scriptedSocket{}
+		conn.feed(t, CmdAuthen, 0, auth)
+		conn.feed(t, 610, 1, map[string]any{"data": map[string]any{"reacts": []any{react("1")}, "more": 1, "lastActionId": "500"}})
+		conn.feed(t, 612, 0, map[string]any{"data": map[string]any{"reactGroups": []any{map[string]any{
+			"msgId": "2", "uidFrom": "21", "idTo": "52", "msgType": "chat.reaction", "content": react("2")["content"]}}}})
+		s := NewSocket(conn.dial, nil, "", nil, zerolog.Nop(), nil)
+		if err := s.EnableChat("35", "", func(context.Context, zalolib.LastMsgsBatch, string) error {
+			t.Fatal("reaction reached the chat sink")
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		if enabled {
+			s.EnableReactions(func(_ context.Context, b zalolib.LastMsgsBatch) error {
+				for _, m := range b.Messages {
+					got = append(got, m.ConversationID+" "+m.ID())
+				}
+				return sinkErr
+			})
+		}
+		if _, err := s.runOnce(t.Context(), 0); !errors.Is(err, io.EOF) {
+			t.Fatal(err)
+		}
+		return conn, got
+	}
+	conn, got := run(true, nil)
+	if fmt.Sprint(got) != "[21 reaction:1 g52 reaction:2]" {
+		t.Fatal(got)
+	}
+	conn.pull(t, 1, 610, 1)
+	conn.pull(t, 2, 611, 1)
+	if next := conn.pull(t, 3, 610, 1); fmt.Sprint(next["lastId"]) != "500" {
+		t.Fatalf("bad continuation %+v", next)
+	}
+	// A failed save must neither move the cursor nor stop the chat socket.
+	if conn, got = run(true, errors.New("disk")); len(conn.out) != 3 || len(got) != 2 {
+		t.Fatalf("%d writes, %v", len(conn.out), got)
+	}
+	if conn, _ = run(false, nil); len(conn.out) != 1 {
+		t.Fatal("pulled reaction queues without a sink")
+	}
+}

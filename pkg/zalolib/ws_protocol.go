@@ -67,6 +67,7 @@ const (
 	EventPing
 	EventChat
 	EventControl
+	EventReaction
 )
 
 const (
@@ -89,9 +90,15 @@ const (
 	CmdCtrlAction   uint16 = 602
 	CmdCtrlPull     uint16 = 603
 	CmdCtrlPullVoIP uint16 = 604
+	// CTRL_PULL_REACT, CTRL_PULL_REACT_BIG_GR and CTRL_PUSH_REACT in the web
+	// client. Reactions never arrive on the chat queues.
+	CmdPullReact      uint16 = 610
+	CmdPullReactGroup uint16 = 611
+	CmdPushReact      uint16 = 612
 )
 
-// RouteEvent maps only commands evidenced in ctdozlite socket.rs. Unknown
+// RouteEvent maps only commands evidenced in ctdozlite socket.rs or, for
+// reactions, in the web client. Unknown
 // commands remain unknown rather than being treated as chat.
 func RouteEvent(cmd uint16) EventRoute {
 	switch cmd {
@@ -105,6 +112,8 @@ func RouteEvent(cmd uint16) EventRoute {
 		return EventChat
 	case CmdCtrlPush, CmdCtrlAction, CmdCtrlPull, CmdCtrlPullVoIP:
 		return EventControl
+	case CmdPullReact, CmdPullReactGroup, CmdPushReact:
+		return EventReaction
 	default:
 		return EventUnknown
 	}

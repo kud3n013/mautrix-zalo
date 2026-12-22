@@ -125,14 +125,15 @@ type queueKey struct {
 // cookie, pulls the control queues the server lists, keeps the connection
 // alive with pings, and reconnects with capped backoff.
 type Socket struct {
-	dial     Dialer
-	urls     []string
-	query    string
-	headers  map[string]string
-	log      zerolog.Logger
-	onEvent  func(Event)
-	chatUID  string
-	saveChat ChatSink
+	dial      Dialer
+	urls      []string
+	query     string
+	headers   map[string]string
+	log       zerolog.Logger
+	onEvent   func(Event)
+	chatUID   string
+	saveChat  ChatSink
+	saveReact ReactionSink
 
 	// OnChatRecovery runs synchronously on the socket loop. Set it before Run.
 	// A true value means pages may still contain older messages. The false
@@ -329,6 +330,7 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 			continue
 		}
 		isChat := s.saveChat != nil && zalolib.RouteEvent(frame.Cmd) == zalolib.EventChat
+		isReact := s.saveReact != nil && zalolib.RouteEvent(frame.Cmd) == zalolib.EventReaction
 		var envelope map[string]any
 		if err := decodeJSON(frame.Payload, &envelope); err != nil || envelope == nil {
 			if isChat {
@@ -377,6 +379,9 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 				report(false)
 			}
 			for _, q := range queues {
+				if s.saveReact == nil && zalolib.RouteEvent(q.cmd) == zalolib.EventReaction {
+					continue
+				}
 				data := map[string]any{"first": true, "reqId": nextPullID(), "lastId": 1, "preIds": []any{}}
 				if cursor, ok := cursors[q]; ok {
 					data["first"] = false
@@ -428,6 +433,16 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 				continue
 			}
 		}
+		if isReact {
+			if payload, err = chatPayload(payload); err == nil {
+				err = s.commitReactions(connCtx, payload)
+			}
+			if err != nil {
+				// Without a cursor the next connection asks for this page again.
+				s.log.Warn().Str("error_type", fmt.Sprintf("%T", err)).Msg("Zalo reaction page was not saved")
+				continue
+			}
+		}
 		cursor := queueCursor(key, payload)
 		if isChat {
 			data, _ := payload["data"].(map[string]any)
@@ -454,13 +469,13 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 				report(false)
 			}
 		}
-		if cursor != nil && (isChat || isControlCmd(frame.Cmd)) {
+		if cursor != nil && (isChat || isReact || isControlCmd(frame.Cmd)) {
 			s.mu.Lock()
 			s.cursors[key] = cursor
 			s.mu.Unlock()
 		}
 		if data, ok := payload["data"].(map[string]any); ok {
-			if more, _ := i64(data["more"]); more == 1 && (isChat || isControlCmd(frame.Cmd)) {
+			if more, _ := i64(data["more"]); more == 1 && (isChat || isReact || isControlCmd(frame.Cmd)) {
 				lastID := first(data, "lastActionId")
 				var preIDs any = []any{}
 				if qs, ok := data["queueStatus"].(map[string]any); ok {
@@ -520,7 +535,8 @@ func socketQueues(auth map[string]any, chat bool) []queueKey {
 			if !ok || cmd <= 0 || cmd > 0xffff {
 				continue
 			}
-			if !isControlCmd(uint16(cmd)) && (!chat || zalolib.RouteEvent(uint16(cmd)) != zalolib.EventChat) {
+			route := zalolib.RouteEvent(uint16(cmd))
+			if !isControlCmd(uint16(cmd)) && (!chat || (route != zalolib.EventChat && route != zalolib.EventReaction)) {
 				continue
 			}
 			sub, ok := i64(m["subCmd"])

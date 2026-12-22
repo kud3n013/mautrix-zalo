@@ -56,7 +56,8 @@ Planned work is in the [roadmap](ROADMAP.md).
 - One Beeper user and one Zalo login. Relay is off. Permissions name that one user and nobody else.
 - The Beeper chat-networks screen has no Zalo row. There are no spaces and no "start chat" entry. Setup is a DM to `@sh-zalobot:beeper.local`. Open a portal with the bot's `pm` command.
 - `bridgeType` stored by `bbctl config` is `bridgev2`, not `zalo`. A missing Zalo icon is not a failed registration.
-- Group membership is partial. Outgoing reactions, typing, calls and end-to-end encrypted Zalo chats remain unsupported.
+- Reactions work in both directions with Zalo's six default emoji (👍 ❤️ 😆 😮 😢 😠). Beeper refuses any other emoji. Beeper shows one reaction per person, so only the latest is shown when a Zalo user adds several. Receiving reactions needs `ZALO_CHAT_STREAM=1`, and reactions made before the feature was first enabled are not imported.
+- Group membership is partial. Typing, calls and end-to-end encrypted Zalo chats remain unsupported.
 - `encryption.require` stays true. The bridge must consume to-device events and device lists on the appservice transaction. Do not point this config at Synapse. hungryserv does not implement the full Matrix client-server API. `encryption.appservice: true` is not a Synapse setting.
 - hungryserv allows one websocket per registration. A second connection, including `bbctl proxy`, gets close `4001` `conn_replaced` and one side dies. Do not run `bbctl proxy`.
 - The homeserver URL is not stable. Read it from the file `bbctl config` wrote. Do not hardcode a host.

@@ -399,6 +399,22 @@ func (c *ZaloClient) reactionTargetID(conversationID string, target zalolib.Reac
 // reaction per user per message and rType -1 removes it, so the emoji id is
 // empty: a new reaction replaces the old one and a removal finds it.
 func (c *ZaloClient) liveReactionEvents(msg zalolib.LiveMessage) ([]bridgev2.RemoteEvent, error) {
+	var out []bridgev2.RemoteEvent
+	for _, target := range msg.Reaction.Targets {
+		targetID, err := c.reactionTargetID(msg.ConversationID, target)
+		if err != nil {
+			return nil, err
+		}
+		evt, err := c.reactionEvent(msg, targetID)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, evt)
+	}
+	return out, nil
+}
+
+func (c *ZaloClient) reactionEvent(msg zalolib.LiveMessage, targetID networkid.MessageID) (bridgev2.RemoteEvent, error) {
 	portalKey, err := c.portalKey(msg.ConversationID)
 	if err != nil {
 		return nil, err
@@ -407,32 +423,23 @@ func (c *ZaloClient) liveReactionEvents(msg zalolib.LiveMessage) ([]bridgev2.Rem
 	if err != nil {
 		return nil, err
 	}
-	ts := liveTime(msg.TimestampMillis)
 	evtType := bridgev2.RemoteEventReaction
 	if msg.Reaction.Remove {
 		evtType = bridgev2.RemoteEventReactionRemove
 	}
-	var out []bridgev2.RemoteEvent
-	for _, target := range msg.Reaction.Targets {
-		targetID, err := c.reactionTargetID(msg.ConversationID, target)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, &simplevent.Reaction{
-			EventMeta: simplevent.EventMeta{
-				Type:      evtType,
-				PortalKey: portalKey,
-				Sender:    sender,
-				Timestamp: ts,
-				LogContext: func(log zerolog.Context) zerolog.Context {
-					return log.Str("chat_id", msg.ConversationID).Str("reaction_id", msg.ID()).Str("target_id", string(targetID))
-				},
+	return &simplevent.Reaction{
+		EventMeta: simplevent.EventMeta{
+			Type:      evtType,
+			PortalKey: portalKey,
+			Sender:    sender,
+			Timestamp: liveTime(msg.TimestampMillis),
+			LogContext: func(log zerolog.Context) zerolog.Context {
+				return log.Str("chat_id", msg.ConversationID).Str("reaction_id", msg.ID()).Str("target_id", string(targetID))
 			},
-			TargetMessage: targetID,
-			Emoji:         msg.Reaction.Emoji,
-		})
-	}
-	return out, nil
+		},
+		TargetMessage: targetID,
+		Emoji:         msg.Reaction.Emoji,
+	}, nil
 }
 
 // liveReceiptEvents maps one get-last-seen row: Seen (3) and Read (4) become

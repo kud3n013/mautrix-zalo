@@ -16,6 +16,36 @@ import (
 // It runs inline on the socket reader. Delivery to Matrix is a separate step.
 type ChatSink func(context.Context, zalolib.LastMsgsBatch, string) error
 
+// ReactionSink stores one page of reactions. It must ignore events it has
+// already stored: the server replays retained reactions on every new socket.
+type ReactionSink func(context.Context, zalolib.LastMsgsBatch) error
+
+// EnableReactions also pulls the reaction queues the server lists. Call it
+// after EnableChat and before Run.
+func (s *Socket) EnableReactions(save ReactionSink) {
+	s.saveReact = save
+}
+
+// commitReactions stores a reaction page. Reactions are secondary to chat, so
+// the caller logs a failure and leaves the connection up.
+func (s *Socket) commitReactions(ctx context.Context, payload map[string]any) error {
+	raw, err := json.Marshal(payload["data"])
+	if err != nil {
+		return err
+	}
+	batch, err := zalolib.ParseReactions(raw, s.chatUID)
+	if err != nil {
+		return err
+	}
+	if batch.Dropped > 0 {
+		s.log.Debug().Int("dropped", batch.Dropped).Msg("Skipped unsupported Zalo reactions")
+	}
+	if len(batch.Messages) == 0 {
+		return nil
+	}
+	return s.saveReact(ctx, batch)
+}
+
 // A multi-page reply supplies both the cursor and the IDs needed for
 // the next pull. Keep them together across reconnects and process restarts.
 // Completed queues retain their original scalar checkpoint format.

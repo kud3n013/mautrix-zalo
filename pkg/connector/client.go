@@ -58,6 +58,7 @@ type ZaloClient struct {
 	seenMessages  map[string]struct{}
 	baselineReady bool
 	phoneSync     phoneSyncState
+	sentReactions sentReactionSet
 	avatarMu      sync.Mutex
 	avatarFailed  map[string]time.Time
 
@@ -247,6 +248,7 @@ var (
 	_ bridgev2.NetworkAPIWithUserID          = (*ZaloClient)(nil)
 	_ bridgev2.BackfillingNetworkAPI         = (*ZaloClient)(nil)
 	_ bridgev2.ReadReceiptHandlingNetworkAPI = (*ZaloClient)(nil)
+	_ bridgev2.ReactionHandlingNetworkAPI    = (*ZaloClient)(nil)
 )
 
 func (z *ZaloConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin) error {

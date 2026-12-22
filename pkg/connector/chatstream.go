@@ -56,6 +56,18 @@ func (c *ZaloClient) runChatStream(ctx context.Context, cursor string, gate *rec
 	if err := runner.Socket.EnableChat(params.UIN, cursor, save); err != nil {
 		return err
 	}
+	// Record when reactions were first enabled before the server replays the
+	// ones it has retained.
+	if err := c.saveReactions(ctx, nil); err != nil {
+		return err
+	}
+	runner.Socket.EnableReactions(func(ctx context.Context, b zalolib.LastMsgsBatch) error {
+		if err := c.saveReactions(ctx, b.Messages); err != nil {
+			return err
+		}
+		gate.signal()
+		return nil
+	})
 	state := &c.phoneSync
 	// A login-triggered phone sync or a previous poller may still own the
 	// socket. Wait for its read loop to exit before opening another one.

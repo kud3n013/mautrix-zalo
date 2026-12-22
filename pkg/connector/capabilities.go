@@ -5,6 +5,7 @@ package connector
 import (
 	"context"
 
+	"go.mau.fi/mautrix-zalo/pkg/zalolib"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 )
@@ -17,7 +18,7 @@ func (z *ZaloConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (z *ZaloConnector) GetBridgeInfoVersion() (info, capabilities int) {
-	return 2, 2
+	return 2, 3
 }
 
 // Mark these paths partial: unknown stickers become photos and fresh
@@ -30,7 +31,7 @@ func mediaFeatures(mime string, caption event.CapabilitySupportLevel) *event.Fil
 }
 
 var roomCaps = &event.RoomFeatures{
-	ID: "fi.mau.zalo.capabilities.media.v2",
+	ID: "fi.mau.zalo.capabilities.reactions.v3",
 	File: event.FileFeatureMap{
 		event.MsgImage:      mediaFeatures("image/*", event.CapLevelPartialSupport),
 		event.CapMsgSticker: mediaFeatures("image/*", event.CapLevelRejected),
@@ -44,7 +45,9 @@ var roomCaps = &event.RoomFeatures{
 	Thread:              event.CapLevelRejected,
 	Edit:                event.CapLevelRejected,
 	Delete:              event.CapLevelRejected,
-	Reaction:            event.CapLevelRejected,
+	Reaction:            event.CapLevelFullySupported,
+	ReactionCount:       1,
+	AllowedReactions:    zalolib.SupportedReactions(),
 	Poll:                event.CapLevelRejected,
 	LocationMessage:     event.CapLevelRejected,
 	ReadReceipts:        false,

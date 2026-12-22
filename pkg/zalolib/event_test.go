@@ -155,7 +155,7 @@ func TestLiveMediaWithoutURLKeepsKind(t *testing.T) {
 }
 
 func TestLiveReactionTokensAndTargets(t *testing.T) {
-	want := map[string]string{":>": "😄", ":-h": "😆", ":-((": "😢", "/-strong": "👍", ":o": "😮", "/-heart": "❤️"}
+	want := map[string]string{":>": "😆", ":-h": "😠", ":-((": "😢", "/-strong": "👍", ":o": "😮", "/-heart": "❤️"}
 	types := map[string]int64{":>": 0, ":-h": 20, ":-((": 2, "/-strong": 3, ":o": 32, "/-heart": 5}
 	if len(reactionEmoji) != 6 || len(reactionIcons) != 6 {
 		t.Fatalf("reaction set must be exactly the six desktop defaults")
@@ -290,5 +290,44 @@ func TestLivePlaceholderIDs(t *testing.T) {
 		if err != nil || len(batch.Messages) != 1 || batch.Messages[0].ID() != "123" {
 			t.Errorf("placeholder %s did not fall back to client ID", id)
 		}
+	}
+}
+
+func TestReactionForEmojiNeverSubstitutes(t *testing.T) {
+	for emoji, want := range map[string]string{"👍": "/-strong", "👍🏽": "/-strong", "❤️": "/-heart", "❤": "/-heart", "😆": ":>", "😮": ":o", "😢": ":-((", "😠": ":-h"} {
+		got, ok := ReactionForEmoji(emoji)
+		if !ok || got.Icon != want {
+			t.Fatalf("%q = %+v, want %s", emoji, got, want)
+		}
+		// The stored emoji must match what the echo parses to.
+		if echo, ok := ReactionEmoji(got.Icon, got.Type); !ok || echo != got.Emoji {
+			t.Fatalf("%q echoes as %q, stored as %q", emoji, echo, got.Emoji)
+		}
+	}
+	for _, emoji := range []string{"", "\ufe0f", "🎉", "👎", "mxc://example.test/custom"} {
+		if got, ok := ReactionForEmoji(emoji); ok {
+			t.Fatalf("%q was replaced with %+v", emoji, got)
+		}
+	}
+	if n := len(SupportedReactions()); n != len(reactionIcons) {
+		t.Fatalf("%d advertised reactions", n)
+	}
+}
+
+func TestParseReactionQueues(t *testing.T) {
+	batch, err := ParseReactions(json.RawMessage(`{"reacts":[
+ {"msgId":"7","cliMsgId":"70","uidFrom":"22","idTo":"0","msgType":"chat.reaction","ts":"1770000000000","content":"{\"rIcon\":\"/-heart\",\"rType\":5,\"rMsg\":[{\"gMsgID\":\"555\",\"cMsgID\":44,\"msgType\":1}]}"},
+ {"msgId":"8","uidFrom":"22","idTo":"0","msgType":"chat.reaction","content":{"rIcon":"/-rose","rType":120,"rMsg":[{"gMsgID":"555"}]}}],
+ "reactGroups":[{"msgId":"7","uidFrom":"0","idTo":"52","msgType":"chat.reaction","content":{"rIcon":"","rType":-1,"rMsg":[{"gMsgID":"0","cMsgID":"45"}]}}]}`), "35")
+	if err != nil || len(batch.Messages) != 2 || batch.Dropped != 1 {
+		t.Fatalf("%+v %v", batch, err)
+	}
+	dm, group := batch.Messages[0], batch.Messages[1]
+	// The same number can also be a message id in that chat.
+	if dm.ID() != "reaction:7" || dm.CliMsgID != "70" || dm.ConversationID != "22" || dm.Reaction.Emoji != "❤️" || dm.Reaction.Targets[0].CliMsgID != "44" {
+		t.Fatalf("%+v %+v", dm, dm.Reaction)
+	}
+	if group.ConversationID != "g52" || !group.FromSelf || !group.Reaction.Remove {
+		t.Fatalf("%+v %+v", group, group.Reaction)
 	}
 }

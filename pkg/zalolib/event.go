@@ -523,8 +523,8 @@ var reactionIcons = map[int64]string{
 
 // reactionEmoji maps the six desktop emoticon tokens to Unicode for Matrix.
 var reactionEmoji = map[string]string{
-	":>":       "\U0001F604", // smile
-	":-h":      "\U0001F606", // haha
+	":>":       "\U0001F606", // haha
+	":-h":      "\U0001F620", // angry: the web client draws "rage-emoji-icon"
 	":-((":     "\U0001F622", // sad
 	"/-strong": "\U0001F44D", // like (default)
 	":o":       "\U0001F62E", // wow
@@ -542,6 +542,77 @@ func ReactionEmoji(icon string, rType int64) (string, bool) {
 		return reactionEmoji[token], true
 	}
 	return "", false
+}
+
+// reactionOrder is the desktop picker order.
+var reactionOrder = []string{"/-strong", "/-heart", ":>", ":o", ":-((", ":-h"}
+
+// SupportedReactions lists the Matrix emoji Zalo PC can send, in picker order.
+func SupportedReactions() []string {
+	out := make([]string, len(reactionOrder))
+	for i, icon := range reactionOrder {
+		out[i] = reactionEmoji[icon]
+	}
+	return out
+}
+
+// plainEmoji drops variation selectors and skin tones, which Zalo has no
+// equivalent for.
+func plainEmoji(emoji string) string {
+	return strings.Map(func(r rune) rune {
+		if r == 0xFE0E || r == 0xFE0F || (r >= 0x1F3FB && r <= 0x1F3FF) {
+			return -1
+		}
+		return r
+	}, emoji)
+}
+
+// ReactionForEmoji is the reverse of ReactionEmoji. It never substitutes a
+// different reaction: an emoji outside the six returns false.
+func ReactionForEmoji(emoji string) (LiveReaction, bool) {
+	plain := plainEmoji(emoji)
+	for rType, icon := range reactionIcons {
+		if canonical := reactionEmoji[icon]; plain != "" && plainEmoji(canonical) == plain {
+			return LiveReaction{Icon: icon, Type: rType, Emoji: canonical}, true
+		}
+	}
+	return LiveReaction{}, false
+}
+
+// ReactionIDPrefix keeps reaction event ids apart from message ids. Zalo
+// numbers them in a separate sequence.
+const ReactionIDPrefix = "reaction:"
+
+// ParseReactions reads one page of the socket's reaction queues: reacts[] for
+// DMs and reactGroups[] for groups, where idTo is the bare group id.
+func ParseReactions(raw json.RawMessage, selfUID string) (LastMsgsBatch, error) {
+	var data struct {
+		Reacts      json.RawMessage `json:"reacts"`
+		ReactGroups json.RawMessage `json:"reactGroups"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return LastMsgsBatch{}, invalidf("reaction data: %v", err)
+	}
+	var batch LastMsgsBatch
+	for _, list := range []struct {
+		raw   json.RawMessage
+		group bool
+	}{{data.Reacts, false}, {data.ReactGroups, true}} {
+		items, err := rawArray(list.raw)
+		if err != nil {
+			return LastMsgsBatch{}, err
+		}
+		for _, item := range items {
+			msg, ok := parseLiveItem(item, list.group, selfUID)
+			if !ok || msg.Kind != LiveKindReaction || msg.Reaction == nil {
+				batch.Dropped++
+				continue
+			}
+			msg.MsgID = ReactionIDPrefix + msg.ID()
+			batch.Messages = append(batch.Messages, msg)
+		}
+	}
+	return batch, nil
 }
 
 // LiveNotice is a chat.recommended content object turned into a notice.

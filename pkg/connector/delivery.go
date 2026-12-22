@@ -235,15 +235,9 @@ func (c *ZaloClient) drainInbox(ctx context.Context, gate *recoveryGate) error {
 func (c *ZaloClient) dispatchLive(ctx context.Context, m zalolib.LiveMessage) error {
 	s := c.connector.delivery
 	login := string(c.login.ID)
-	if m.Kind == zalolib.LiveKindReaction && m.Reaction != nil {
-		events, err := c.liveReactionEvents(m)
-		if err != nil {
+	if m.Kind == zalolib.LiveKindReaction {
+		if err := c.dispatchReaction(ctx, m); err != nil {
 			return err
-		}
-		for _, e := range events {
-			if r := c.login.QueueRemoteEvent(e); !r.Success || r.Ignored {
-				return errors.New("reaction rejected")
-			}
 		}
 		return s.complete(ctx, login, m)
 	}

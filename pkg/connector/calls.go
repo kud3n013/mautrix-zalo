@@ -185,13 +185,11 @@ func (c *ZaloClient) callEvent(sig zalolib.CallSignal) (*simplevent.Message[zalo
 			return &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{{
 				Type: event.EventMessage,
 				Content: &event.MessageEventContent{
-					// Clients do not push notices.
+					// Clients do not push notices. There is no BeeperActionMessage
+					// on purpose: Beeper would replace the text with a button that
+					// opens the network's app, and it only knows a "Self-Hosted" one.
 					MsgType: event.MsgText,
 					Body:    callAlertText(sig),
-					BeeperActionMessage: &event.BeeperActionMessage{
-						Type:     event.BeeperActionMessageCall,
-						CallType: event.BeeperActionMessageCallType(sig.CallType),
-					},
 				},
 			}}}, nil
 		},

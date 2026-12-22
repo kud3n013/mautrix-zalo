@@ -76,14 +76,14 @@ func (b *recallBridge) wantAlerts(want ...string) {
 
 func TestIncomingCallAlerts(t *testing.T) {
 	for _, tc := range []struct {
-		act, body, callType, as string
-		data                    map[string]any
+		act, body, as string
+		data          map[string]any
 	}{
-		{"request", "Incoming voice call. Answer it in the Zalo app.", "voice", "@zalo_2002:test", directRing(7001, 0, 0)},
-		{"request", "Incoming video call. Answer it in the Zalo app.", "video", "@zalo_2002:test", directRing(7001, 1, 0)},
-		{"request", "Incoming call. Answer it in the Zalo app.", "", "@zalo_2002:test", directRing(7001, 9, 0)},
-		{"group_request", "Incoming group voice call from Bao Tran. Answer it in the Zalo app.", "voice", "@bot:test", groupRing(7001, 0)},
-		{"group_request", "Incoming group video call. Answer it in the Zalo app.", "video", "@bot:test", with(groupRing(7001, 1), "partnerInfo", nil)},
+		{"request", "Incoming voice call. Answer it in the Zalo app.", "@zalo_2002:test", directRing(7001, 0, 0)},
+		{"request", "Incoming video call. Answer it in the Zalo app.", "@zalo_2002:test", directRing(7001, 1, 0)},
+		{"request", "Incoming call. Answer it in the Zalo app.", "@zalo_2002:test", directRing(7001, 9, 0)},
+		{"group_request", "Incoming group voice call from Bao Tran. Answer it in the Zalo app.", "@bot:test", groupRing(7001, 0)},
+		{"group_request", "Incoming group video call. Answer it in the Zalo app.", "@bot:test", with(groupRing(7001, 1), "partnerInfo", nil)},
 	} {
 		b := newRecallBridge(t)
 		b.signal(voip(tc.act, tc.data))
@@ -96,9 +96,9 @@ func TestIncomingCallAlerts(t *testing.T) {
 		if sent.content.MsgType != event.MsgText {
 			t.Errorf("%s: msgtype %s", tc.body, sent.content.MsgType)
 		}
-		action := sent.content.BeeperActionMessage
-		if action == nil || action.Type != event.BeeperActionMessageCall || string(action.CallType) != tc.callType {
-			t.Errorf("%s: action = %+v", tc.body, action)
+		// It would hide the text behind a button that can't open Zalo.
+		if sent.content.BeeperActionMessage != nil {
+			t.Errorf("%s: sent as a call action", tc.body)
 		}
 	}
 }

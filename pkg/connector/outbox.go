@@ -315,6 +315,15 @@ func (c *ZaloClient) finishSend(ctx context.Context, j *outgoingJob) error {
 		return err
 	}
 	if part == nil {
+		// A recalled message has no mapping any more. Don't add it again. If
+		// the recall is still waiting, it needs the mapping to do its work.
+		state, err := recalled(ctx, c.connector.delivery.db, j.login, recallIdentity{j.chat, string(c.remoteUserID), j.clientID, j.remote})
+		if err != nil {
+			return err
+		}
+		if state.applied {
+			return c.connector.delivery.closeJob(ctx, j)
+		}
 		key, err := c.portalKey(j.chat)
 		if err != nil {
 			return err
@@ -338,7 +347,11 @@ func (c *ZaloClient) finishSend(ctx context.Context, j *outgoingJob) error {
 	if part.Room.ID != networkid.PortalID(j.chat) || part.Room.Receiver != c.login.ID || part.MXID != id.EventID(j.mxid) || part.SenderID != c.remoteUserID {
 		return errors.New("zalo: delivery mapping mismatch")
 	}
-	_, err = c.connector.delivery.db.Exec(ctx, "UPDATE zalo_outbox SET state='done' WHERE login_id=$1 AND mxid=$2", j.login, j.mxid)
+	return c.connector.delivery.closeJob(ctx, j)
+}
+
+func (s *deliveryStore) closeJob(ctx context.Context, j *outgoingJob) error {
+	_, err := s.db.Exec(ctx, "UPDATE zalo_outbox SET state='done' WHERE login_id=$1 AND mxid=$2", j.login, j.mxid)
 	return err
 }
 

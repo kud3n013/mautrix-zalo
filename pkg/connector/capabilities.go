@@ -18,7 +18,7 @@ func (z *ZaloConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (z *ZaloConnector) GetBridgeInfoVersion() (info, capabilities int) {
-	return 2, 4
+	return 2, 5
 }
 
 // Mark these paths partial: unknown stickers become photos and fresh
@@ -31,7 +31,7 @@ func mediaFeatures(mime string, caption event.CapabilitySupportLevel) *event.Fil
 }
 
 var roomCaps = &event.RoomFeatures{
-	ID: "fi.mau.zalo.capabilities.replies.v5",
+	ID: "fi.mau.zalo.capabilities.recall.v6",
 	File: event.FileFeatureMap{
 		event.MsgImage:      mediaFeatures("image/*", event.CapLevelPartialSupport),
 		event.CapMsgSticker: mediaFeatures("image/*", event.CapLevelRejected),
@@ -44,7 +44,7 @@ var roomCaps = &event.RoomFeatures{
 	Reply:               event.CapLevelPartialSupport, // text replies only
 	Thread:              event.CapLevelRejected,
 	Edit:                event.CapLevelRejected,
-	Delete:              event.CapLevelRejected,
+	Delete:              event.CapLevelPartialSupport, // own messages only
 	Reaction:            event.CapLevelFullySupported,
 	AllowedReactions:    zalolib.SupportedReactions(),
 	Poll:                event.CapLevelRejected,

@@ -93,6 +93,7 @@ func (c *ZaloClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 			rows = rows[len(rows)-limit:]
 		}
 		page := &historyPage{}
+		var stored []*bridgev2.BackfillMessage
 		c.loadHistorySenders(ctx, rows)
 		for i := range rows {
 			msg, err := c.historyBackfillMessage(ctx, params.Portal, rows[i], page)
@@ -104,8 +105,14 @@ func (c *ZaloClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 				continue
 			}
 			if msg != nil {
-				byID[string(msg.ID)] = msg
+				stored = append(stored, msg)
 			}
+		}
+		if stored, err = store.keepStored(ctx, loginID, stored); err != nil {
+			return nil, err
+		}
+		for _, msg := range stored {
+			byID[string(msg.ID)] = msg
 		}
 	}
 	// Live sessions already consume the account-wide stream. ListMessages
@@ -182,6 +189,9 @@ func (c *ZaloClient) fetchCatchup(ctx context.Context, store *historyStore, port
 			resp.Messages = append(resp.Messages, msg)
 		}
 	}
+	if resp.Messages, err = store.keepStored(ctx, c.loginID(), resp.Messages); err != nil {
+		return nil, err
+	}
 	if more && len(resp.Messages) > 0 {
 		// bridgev2 ignores HasMore for forward requests. It can also invoke
 		// CompleteCallback on a deduplicated batch. Require durable progress
@@ -248,6 +258,9 @@ func (c *ZaloClient) fetchOlder(ctx context.Context, store *historyStore, loginI
 		if msg != nil {
 			converted = append(converted, msg)
 		}
+	}
+	if converted, err = store.keepStored(ctx, loginID, converted); err != nil {
+		return nil, err
 	}
 	slices.Reverse(converted)
 	resp := &bridgev2.FetchMessagesResponse{Messages: converted, HasMore: more, Forward: false, AggressiveDeduplication: true}

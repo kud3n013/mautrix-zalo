@@ -401,6 +401,8 @@ const (
 	WireTypeReaction    = "chat.reaction"
 	WireTypeRecommended = "chat.recommended"
 	WireTypeWebContent  = "chat.webcontent"
+	WireTypeUndo        = "chat.undo"
+	WireTypeDelete      = "chat.delete"
 )
 
 // SelfUID is how the wire names the logged-in user in uidFrom and idTo.
@@ -460,6 +462,7 @@ const (
 	LiveKindFriendRequest LiveKind = "friend_request"
 	LiveKindCall          LiveKind = "call"
 	LiveKindSticker       LiveKind = "sticker"
+	LiveKindRecall        LiveKind = "recall"
 	LiveKindUnsupported   LiveKind = "unsupported"
 )
 
@@ -655,6 +658,8 @@ type LiveMessage struct {
 	Reaction        *LiveReaction
 	Notice          *LiveNotice
 	Quote           *LiveQuote `json:",omitempty"`
+	// Recall is nil for a recall item that names no single message to remove.
+	Recall *LiveRecall `json:",omitempty"`
 	// Unsupported is set when the payload was recognized but cannot be
 	// rendered (unknown wire type, media without a URL, invalid reaction,
 	// sticker without ids).
@@ -739,6 +744,10 @@ func ParseLastMsgs(raw json.RawMessage, selfUID string) (LastMsgsBatch, error) {
 			msg, ok := parseLiveItem(item, list.group, selfUID)
 			if !ok {
 				batch.Dropped++
+				continue
+			}
+			if msg.Kind == LiveKindRecall {
+				batch.Messages = append(batch.Messages, parseRecalls(msg, item, selfUID)...)
 				continue
 			}
 			batch.Messages = append(batch.Messages, msg)
@@ -867,7 +876,7 @@ func parseLiveItem(raw json.RawMessage, group bool, selfUID string) (LiveMessage
 	}
 	msg.WireType, _ = jsonStringValue(item["msgType"])
 	classifyLiveContent(&msg, item["content"])
-	if msg.Kind != LiveKindReaction {
+	if msg.Kind != LiveKindReaction && msg.Kind != LiveKindRecall {
 		msg.Quote = parseQuote(item["quote"])
 	}
 	return msg, true
@@ -919,6 +928,9 @@ func classifyLiveContent(msg *LiveMessage, raw json.RawMessage) {
 		return
 	case WireTypeRecommended:
 		classifyRecommended(msg, contentObject(raw))
+		return
+	case WireTypeUndo, WireTypeDelete:
+		msg.Kind = LiveKindRecall
 		return
 	case WireTypeWebContent:
 		obj := contentObject(raw)

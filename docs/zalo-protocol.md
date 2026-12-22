@@ -56,6 +56,25 @@ Text that quotes a message uses `/api/message/quote` (command 11771) on the chat
 
 An incoming item carries `quote` with `globalMsgId`, `cliMsgId` and `msg`. Sync V2 has the same data in the message metadata.
 
+## Recalled messages
+
+These shapes come from the current Zalo web client. A second client implementation uses the same requests, and also sends `imei` in direct chats.
+
+| | Direct | Group |
+| --- | --- | --- |
+| Host and path | chat host, `/api/message/undo` (command 11281) | group host, `/api/group/undomsg` (11192) |
+| Parameters | `msgId`, `cliMsgIdUndo`, `clientId`, `toid` | `msgId`, `cliMsgIdUndo`, `clientId`, `grid`, `visibility`, `imei` |
+
+`msgId` and `cliMsgIdUndo` are the target's server and client IDs. `clientId` is new for the request. The bridge sends `visibility` 0, as it does for group text. It needs both target IDs and otherwise sends nothing. It makes one attempt.
+
+A non-zero `error_code` or a negative `data.status` is a refusal. Code 211 means the recipient's Zalo version does not support recalls. The web client names no other code, including one for the time limit. That client allows a recall for `settings.chat.time_undomsg` seconds, or 5 minutes without the setting. The bridge does not enforce a limit, because Zalo decides. As with replies, `error_code: 0` does not prove that the recall worked.
+
+An incoming recall is an ordinary queue item with `msgType: "chat.undo"` and its own `msgId`. Its content is `{globalMsgId, cliMsgId, srcId, destId}`. The server ID decides the target. The client ID counts only for the same sender, and only while one side has no server ID. A usable `destId` replaces the conversation from the item's outer fields.
+
+A group admin's removal is `msgType: "chat.delete"` with a list of `{uidFrom, uidTo, globalDelMsgId, clientDelMsgId, type, actionType, destId}`. `uidFrom` is the author. The bridge acts only on `actionType` 1 (for everyone) with `type` 1 or 3 (one message). Deletions for this account only and cleared conversations change nothing in Beeper and leave no notice.
+
+Recall items get the ID `recall:<msgId>` in `zalo_inbox`. The same transaction records the target in `zalo_recall` and deletes its `zalo_phone_history` row. Later copies from the socket, the snapshot or the phone are checked against `zalo_recall` and skipped. A recall whose target is not in Beeper waits up to 30 minutes, in case a copy is already on its way, and then ends. Sync V2 recall records (types 36 and 33) are still skipped, because their target fields are not known.
+
 ## Attachments
 
 Files can use dlfl.vn and redirects through flchat.vn to dlmd.me for anonymous HTTPS downloads. It receives no session headers. Outgoing files use 256000-byte chunks, file completion controls and a separate delivery request. Photos use the HD photo route. Voice and video keep their original bytes via the file route. The bridge checks sticker IDs against the catalog and image content before sending natively. Incoming stickers prefer verified animated assets and skip sprite sheets. Remaining fallbacks and test commands are listed in the README.

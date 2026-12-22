@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"go.mau.fi/util/dbutil"
+	"maunium.net/go/mautrix/bridgev2"
 
 	"go.mau.fi/mautrix-zalo/pkg/phonesync"
 )
@@ -81,8 +82,10 @@ func newHistoryStore(ctx context.Context, db *dbutil.Database) (*historyStore, e
 	if db == nil {
 		return nil, fmt.Errorf("zalo: no database for phone history")
 	}
-	if _, err := db.Exec(ctx, aliasSchema); err != nil {
-		return nil, err
+	for _, ddl := range []string{aliasSchema, recallSchema} {
+		if _, err := db.Exec(ctx, ddl); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS zalo_phone_progress (
 		login_id TEXT NOT NULL, chat_id TEXT NOT NULL, completed_ts BIGINT NOT NULL,
@@ -129,6 +132,12 @@ func (h *historyStore) insertBatch(ctx context.Context, loginID string, msgs []p
 			canonical, err := canonicalMessageID(ctx, h.db, loginID, m.ThreadID, m.SenderID, m.CliMsgID, m.MsgID)
 			if err != nil {
 				return err
+			}
+			// The phone can still hold a message that was recalled since.
+			if state, err := recalled(ctx, h.db, loginID, recallIdentity{m.ThreadID, m.SenderID, m.CliMsgID, m.MsgID}); err != nil {
+				return err
+			} else if state.found {
+				continue
 			}
 			m.MsgID = canonical
 			res, err := h.db.Exec(ctx, `
@@ -316,6 +325,26 @@ func (h *historyStore) Older(ctx context.Context, loginID, chatID string, before
 	}
 	reverse(out)
 	return out, more, nil
+}
+
+// keepStored drops converted messages whose row was deleted meanwhile. Fetching
+// the attachments of a page can take minutes, and a recall removes the row.
+func (h *historyStore) keepStored(ctx context.Context, loginID string, msgs []*bridgev2.BackfillMessage) ([]*bridgev2.BackfillMessage, error) {
+	kept := msgs[:0]
+	for _, msg := range msgs {
+		chat, id, err := ParseMessageID(msg.ID)
+		if err != nil {
+			return nil, err
+		}
+		var stored bool
+		if err = h.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM zalo_phone_history WHERE login_id=$1 AND chat_id=$2 AND msg_id=$3)", loginID, string(chat), id).Scan(&stored); err != nil {
+			return nil, err
+		}
+		if stored {
+			kept = append(kept, msg)
+		}
+	}
+	return kept, nil
 }
 
 // HasOlder reports whether any message older than ts is stored.

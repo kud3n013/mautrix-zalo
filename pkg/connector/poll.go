@@ -253,6 +253,8 @@ func (c *ZaloClient) collectLiveEvents(ctx context.Context, batch zalolib.LastMs
 		)
 		if msg.Kind == zalolib.LiveKindReaction && msg.Reaction != nil {
 			events, err = c.liveReactionEvents(msg)
+		} else if msg.Kind == zalolib.LiveKindRecall {
+			events, err = c.liveRecallEvents(msg)
 		} else {
 			var evt bridgev2.RemoteEvent
 			evt, err = c.liveMessageEvent(msg)
@@ -677,7 +679,7 @@ func (c *ZaloClient) indexLiveBatch(batch zalolib.LastMsgsBatch) {
 	// Record every cliMsgId first so a reaction in the same batch resolves.
 	state.mu.Lock()
 	for _, msg := range batch.Messages {
-		if msg.ID() != "" && msg.CliMsgID != "" && msg.Kind != zalolib.LiveKindReaction {
+		if msg.ID() != "" && msg.CliMsgID != "" && msg.Kind != zalolib.LiveKindReaction && msg.Kind != zalolib.LiveKindRecall {
 			state.cliToMsg[msg.ConversationID+"\x00"+msg.CliMsgID] = msg.ID()
 		}
 	}

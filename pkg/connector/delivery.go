@@ -18,14 +18,17 @@ import (
 
 // Empty payloads are receipts, not pending work. Keep only the identity once
 // the framework has written a Matrix mapping, or for the first snapshot.
-type deliveryStore struct{ db *dbutil.Database }
+type deliveryStore struct {
+	db     *dbutil.Database
+	opened time.Time
+}
 
 func newDeliveryStore(ctx context.Context, db *dbutil.Database) (*deliveryStore, error) {
 	for _, ddl := range []string{
 		"CREATE TABLE IF NOT EXISTS zalo_resume (login_id TEXT PRIMARY KEY, checkpoint TEXT NOT NULL DEFAULT '', initialized BOOLEAN NOT NULL DEFAULT false)",
 		"CREATE TABLE IF NOT EXISTS zalo_inbox (login_id TEXT NOT NULL, chat TEXT NOT NULL, mid TEXT NOT NULL, ts BIGINT NOT NULL, payload TEXT NOT NULL, retry BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(login_id,chat,mid))",
 		"CREATE INDEX IF NOT EXISTS zalo_pending ON zalo_inbox(login_id,retry,ts) WHERE payload<>''",
-		outboxSchema, aliasSchema,
+		outboxSchema, aliasSchema, recallSchema, historySchema,
 		"CREATE INDEX IF NOT EXISTS zalo_outbox_retry ON zalo_outbox(login_id,client_id) WHERE state IN ('queued','accepted')",
 	} {
 		if _, err := db.Exec(ctx, ddl); err != nil {
@@ -48,7 +51,7 @@ func newDeliveryStore(ctx context.Context, db *dbutil.Database) (*deliveryStore,
 			break
 		}
 	}
-	return &deliveryStore{db}, nil
+	return &deliveryStore{db: db, opened: time.Now()}, nil
 }
 
 func (s *deliveryStore) resume(ctx context.Context, login string) (string, bool, error) {
@@ -80,7 +83,7 @@ func (s *deliveryStore) save(ctx context.Context, login string, msgs []zalolib.L
 			if !validOpaqueID(m.ConversationID) || !validOpaqueID(m.ID()) || (!m.FromSelf && !validOpaqueID(m.SenderUID)) {
 				return ErrInvalidID
 			}
-			if m.Kind != zalolib.LiveKindReaction {
+			if m.Kind != zalolib.LiveKindReaction && m.Kind != zalolib.LiveKindRecall {
 				mid, err := canonicalMessageID(ctx, s.db, login, m.ConversationID, m.SenderUID, m.CliMsgID, m.ID())
 				if err != nil {
 					return err
@@ -90,15 +93,33 @@ func (s *deliveryStore) save(ctx context.Context, login string, msgs []zalolib.L
 				}
 			}
 			payload := ""
-			if !baseline || (started > 0 && m.TimestampMillis >= started) {
+			pending := !baseline || (started > 0 && m.TimestampMillis >= started)
+			if m.Kind == zalolib.LiveKindRecall {
+				// A recall in the first snapshot can concern imported history.
+				pending = m.Recall != nil
+			}
+			if pending {
 				raw, err := json.Marshal(m)
 				if err != nil {
 					return err
 				}
 				payload = string(raw)
 			}
-			if _, err := s.db.Exec(ctx, "INSERT INTO zalo_inbox(login_id,chat,mid,ts,payload) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", login, m.ConversationID, m.ID(), m.TimestampMillis, payload); err != nil {
+			res, err := s.db.Exec(ctx, "INSERT INTO zalo_inbox(login_id,chat,mid,ts,payload) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING", login, m.ConversationID, m.ID(), m.TimestampMillis, payload)
+			if err != nil {
 				return err
+			}
+			if m.Recall == nil {
+				continue
+			}
+			// Commit both together. Messages are checked against zalo_recall
+			// even when they are dispatched before the recall itself.
+			if n, err := res.RowsAffected(); err != nil {
+				return err
+			} else if n > 0 {
+				if err = saveRecall(ctx, s.db, login, m.ConversationID, *m.Recall, false); err != nil {
+					return err
+				}
 			}
 		}
 		if cursor != nil {
@@ -248,6 +269,9 @@ func (c *ZaloClient) dispatchLive(ctx context.Context, m zalolib.LiveMessage) er
 		}
 		return s.complete(ctx, login, m)
 	}
+	if m.Kind == zalolib.LiveKindRecall {
+		return c.dispatchRecall(ctx, m)
+	}
 	evt, err := c.liveMessageEvent(m)
 	if err != nil {
 		return err
@@ -271,6 +295,11 @@ func (c *ZaloClient) dispatchLive(ctx context.Context, m zalolib.LiveMessage) er
 	if done, err := mapped(ctx); err != nil {
 		return err
 	} else if done {
+		return s.complete(ctx, login, m)
+	}
+	if state, err := recalled(ctx, s.db, login, liveIdentity(m)); err != nil {
+		return err
+	} else if state.found {
 		return s.complete(ctx, login, m)
 	}
 	msg := evt.(*simplevent.Message[*zalolib.LiveMessage])

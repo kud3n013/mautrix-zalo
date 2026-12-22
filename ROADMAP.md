@@ -20,7 +20,7 @@ An item is done when it passes the checks in the [development guide](docs/develo
 
 | Status | Feature | Direction | Evidence | Notes |
 | --- | --- | --- | --- | --- |
-| Needs live check | Reactions | Both | Known | Built for Zalo's six default emoji: add, change and remove. Zalo accepted and echoed all three from Beeper, in a direct chat and a group. A reaction added by another person in a group appears in Beeper. Still to confirm: another person changing or removing theirs, and how reactions from Beeper look in the Zalo app. Zalo's wider reaction set is not supported. |
+| Needs live check | Reactions | Both | Known | Built for Zalo's six default emoji: add, change and remove. Zalo accepted and echoed all three from Beeper, in a direct chat and a group. Another person's reaction in a group appears in Beeper and goes away when they remove it. Still to confirm: how reactions from Beeper look in the Zalo app. Zalo's wider reaction set is not supported. |
 | Open | Quoted replies | Both | Known | Quotes are not shown as Matrix replies yet. |
 | Open | Recalled messages | Zalo to Beeper | Known | Remove the message in Beeper. |
 | Open | Recall own message | Beeper to Zalo | Known | Find out Zalo's time limit and report a refusal clearly. |

@@ -4,6 +4,7 @@ package connector
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,10 +27,50 @@ const (
 )
 
 // callTracker remembers calls that are over, so that a late or replayed ring
-// does not alert.
+// does not alert, and group calls that ring. The end of a group call names
+// neither the chat nor the type.
 type callTracker struct {
-	mu   sync.Mutex
-	over map[string]time.Time
+	mu      sync.Mutex
+	over    map[string]time.Time
+	ringing map[string]zalolib.CallSignal
+}
+
+func (t *callTracker) ring(sig zalolib.CallSignal, now time.Time) {
+	fresh := func(sig zalolib.CallSignal) bool {
+		return now.Sub(time.UnixMilli(sig.TimestampMillis)) <= callOverKeep
+	}
+	if !sig.Group || sig.Own || sig.CallID == "" || sig.ChatID == "" || !fresh(sig) {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ringing == nil {
+		t.ringing = make(map[string]zalolib.CallSignal)
+	}
+	for id, old := range t.ringing {
+		if !fresh(old) {
+			delete(t.ringing, id)
+		}
+	}
+	t.ringing[sig.CallID] = sig
+}
+
+// receipt returns the group call that sig ends for this account. It reports
+// each call once, so the caller hanging up later does not make an answered
+// call a missed one.
+func (t *callTracker) receipt(sig zalolib.CallSignal, now time.Time) (zalolib.CallSignal, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	call, ok := t.ringing[sig.CallID]
+	if !ok || sig.Stage != zalolib.CallOver || !slices.ContainsFunc(sig.OverKeys, func(key string) bool { return slices.Contains(call.OverKeys, key) }) {
+		return call, false
+	}
+	delete(t.ringing, sig.CallID)
+	call.Stage, call.Outcome, call.TimestampMillis = zalolib.CallOver, sig.Outcome, sig.TimestampMillis
+	if call.TimestampMillis == 0 {
+		call.TimestampMillis = now.UnixMilli()
+	}
+	return call, true
 }
 
 func (t *callTracker) end(sig zalolib.CallSignal, now time.Time) {
@@ -81,9 +122,10 @@ func (c *ZaloClient) callSkipReason(sig zalolib.CallSignal, now time.Time) strin
 	return ""
 }
 
-// ringingCalls reads one frame of controls and returns the calls to alert.
-// It runs in the socket's read loop, so it must not block.
-func (c *ZaloClient) ringingCalls(cmd uint16, controls []any, mediaUID string, now time.Time) (ringing []zalolib.CallSignal) {
+// callMessages reads one frame of controls and returns the calls to post: the
+// ones to alert, and the group calls that ended. It runs in the socket's read
+// loop, so it must not block.
+func (c *ZaloClient) callMessages(cmd uint16, controls []any, mediaUID string, now time.Time) (posts []zalolib.CallSignal) {
 	var signals []zalolib.CallSignal
 	var raw []map[string]any
 	for _, item := range controls {
@@ -95,8 +137,11 @@ func (c *ZaloClient) ringingCalls(cmd uint16, controls []any, mediaUID string, n
 	}
 	// A replayed page can hold both the ring and the end of a call.
 	for _, sig := range signals {
-		if sig.Stage == zalolib.CallOver {
+		switch sig.Stage {
+		case zalolib.CallOver:
 			c.calls.end(sig, now)
+		case zalolib.CallRinging:
+			c.calls.ring(sig, now)
 		}
 	}
 	for i, sig := range signals {
@@ -111,20 +156,25 @@ func (c *ZaloClient) ringingCalls(cmd uint16, controls []any, mediaUID string, n
 			if reason := c.callSkipReason(sig, now); reason != "" {
 				log.Str("no_alert", reason)
 			} else {
-				ringing = append(ringing, sig)
+				posts = append(posts, sig)
 			}
+		}
+		if call, ok := c.calls.receipt(sig, now); ok {
+			log.Str("receipt", string(call.Outcome))
+			posts = append(posts, call)
 		}
 		log.Msg("Zalo call signal")
 	}
-	return ringing
+	return posts
 }
 
-// alertCall posts the notification for a ringing call.
-func (c *ZaloClient) alertCall(ctx context.Context, sig zalolib.CallSignal) {
+// postCall posts the notification for a ringing call, or the receipt for a
+// group call that is over.
+func (c *ZaloClient) postCall(ctx context.Context, sig zalolib.CallSignal) {
 	log := c.login.Log.With().Str("call_id", sig.CallID).Str("chat_id", sig.ChatID).Logger()
 	evt, err := c.callEvent(sig)
 	if err != nil {
-		log.Err(err).Msg("Failed to prepare call notification")
+		log.Err(err).Msg("Failed to prepare call message")
 		return
 	}
 	if sig.Group {
@@ -134,7 +184,7 @@ func (c *ZaloClient) alertCall(ctx context.Context, sig zalolib.CallSignal) {
 			log.Err(err).Msg("Failed to look up the chat of a group call")
 			return
 		} else if portal == nil || portal.MXID == "" {
-			log.Debug().Msg("No call notification: the group is not bridged yet")
+			log.Debug().Msg("No call message: the group is not bridged yet")
 			return
 		}
 	} else {
@@ -149,7 +199,11 @@ func (c *ZaloClient) callEvent(sig zalolib.CallSignal) (*simplevent.Message[zalo
 		return nil, err
 	}
 	// The call id makes repeats, reconnects and restarts the same message.
-	messageID, err := MakeMessageID(portalKey.ID, "call-"+sig.CallID)
+	kind := "call-"
+	if sig.Stage == zalolib.CallOver {
+		kind = "call-log-"
+	}
+	messageID, err := MakeMessageID(portalKey.ID, kind+sig.CallID)
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +231,9 @@ func (c *ZaloClient) callEvent(sig zalolib.CallSignal) (*simplevent.Message[zalo
 		ID:   messageID,
 		Data: sig,
 		ConvertMessageFunc: func(_ context.Context, _ *bridgev2.Portal, _ bridgev2.MatrixAPI, sig zalolib.CallSignal) (*bridgev2.ConvertedMessage, error) {
+			if sig.Stage == zalolib.CallOver {
+				return &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{noticePart(groupCallReceipt(sig))}}, nil
+			}
 			// The chat may have been busy, for example with an import.
 			if reason := c.callSkipReason(sig, time.Now()); reason != "" {
 				c.login.Log.Debug().Str("call_id", sig.CallID).Str("no_alert", reason).Msg("Dropped call notification")
@@ -197,7 +254,27 @@ func (c *ZaloClient) callEvent(sig zalolib.CallSignal) (*simplevent.Message[zalo
 }
 
 func callAlertText(sig zalolib.CallSignal) string {
-	words := []string{"Incoming"}
+	return "Incoming " + callName(sig) + ". Answer it in the Zalo app."
+}
+
+// groupCallReceipt is the line for a finished group call. Zalo sends a log
+// entry for direct calls only. There is no duration, because no signal is
+// known for this account leaving a call that others continue.
+func groupCallReceipt(sig zalolib.CallSignal) string {
+	name := callName(sig)
+	switch sig.Outcome {
+	case zalolib.CallMissed:
+		return "📞 Missed " + name
+	case zalolib.CallDeclined:
+		return "📞 Declined " + name
+	case zalolib.CallAnswered:
+		return "📞 Answered " + name
+	}
+	return "📞 " + strings.ToUpper(name[:1]) + name[1:]
+}
+
+func callName(sig zalolib.CallSignal) string {
+	var words []string
 	if sig.Group {
 		words = append(words, "group")
 	}
@@ -208,7 +285,7 @@ func callAlertText(sig zalolib.CallSignal) string {
 	if name := strings.Join(strings.Fields(sig.CallerName), " "); sig.Group && name != "" {
 		words = append(words, "from", name)
 	}
-	return strings.Join(words, " ") + ". Answer it in the Zalo app."
+	return strings.Join(words, " ")
 }
 
 // callMediaUID is the account's 32-bit id, the second field of its session key.

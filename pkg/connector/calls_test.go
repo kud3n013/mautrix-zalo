@@ -58,8 +58,8 @@ func with(data map[string]any, key string, value any) map[string]any {
 // signal handles one socket frame of controls.
 func (b *recallBridge) signal(controls ...any) {
 	b.t.Helper()
-	for _, sig := range b.ringingCalls(601, controls, testMediaUID, time.Now()) {
-		b.alertCall(b.t.Context(), sig)
+	for _, sig := range b.callMessages(601, controls, testMediaUID, time.Now()) {
+		b.postCall(b.t.Context(), sig)
 	}
 }
 
@@ -72,6 +72,16 @@ func (b *recallBridge) wantAlerts(want ...string) {
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		b.t.Fatalf("alerts = %q, want %q", got, want)
 	}
+}
+
+// pushes counts messages that notify, so not the receipts.
+func (b *recallBridge) pushes() (n int) {
+	for _, s := range b.matrix.sent {
+		if s.content.MsgType == event.MsgText {
+			n++
+		}
+	}
+	return
 }
 
 func TestIncomingCallAlerts(t *testing.T) {
@@ -202,14 +212,14 @@ func TestFinishedCallDoesNotAlert(t *testing.T) {
 		b := newRecallBridge(t)
 		// One replayed page with both, in the order they happened.
 		b.signal(tc.ring, tc.end)
-		if len(b.matrix.sent) != want {
-			t.Errorf("%s: same page: %d alerts, want %d", name, len(b.matrix.sent), want)
+		if b.pushes() != want {
+			t.Errorf("%s: same page: %d alerts, want %d", name, b.pushes(), want)
 		}
 		b = newRecallBridge(t)
 		b.signal(tc.end)
 		b.signal(tc.ring)
-		if len(b.matrix.sent) != want {
-			t.Errorf("%s: late ring: %d alerts, want %d", name, len(b.matrix.sent), want)
+		if b.pushes() != want {
+			t.Errorf("%s: late ring: %d alerts, want %d", name, b.pushes(), want)
 		}
 	}
 }
@@ -217,17 +227,17 @@ func TestFinishedCallDoesNotAlert(t *testing.T) {
 // A chat can be busy with an import between the signal and the message.
 func TestCallAlertIsCheckedAgainWhenSent(t *testing.T) {
 	b := newRecallBridge(t)
-	ringing := b.ringingCalls(601, []any{voip("request", directRing(7001, 0, 0))}, testMediaUID, time.Now())
+	ringing := b.callMessages(601, []any{voip("request", directRing(7001, 0, 0))}, testMediaUID, time.Now())
 	if len(ringing) != 1 {
 		t.Fatalf("ringing = %+v", ringing)
 	}
 	b.signal(voip("cancel", map[string]any{"callId": 7001}))
-	b.alertCall(t.Context(), ringing[0])
+	b.postCall(t.Context(), ringing[0])
 	b.wantAlerts()
 
-	ringing = b.ringingCalls(601, []any{voip("request", directRing(7002, 0, 0))}, testMediaUID, time.Now())
+	ringing = b.callMessages(601, []any{voip("request", directRing(7002, 0, 0))}, testMediaUID, time.Now())
 	ringing[0].TimestampMillis -= 2 * callAlertMaxAge.Milliseconds()
-	b.alertCall(t.Context(), ringing[0])
+	b.postCall(t.Context(), ringing[0])
 	b.wantAlerts()
 }
 
@@ -262,4 +272,78 @@ func TestCallMediaUID(t *testing.T) {
 			t.Errorf("callMediaUID(%q) = %q, want %q", sek, got, want)
 		}
 	}
+}
+
+// Zalo sends no log entry for a group call, so the bridge writes the receipt.
+// The first three ends have the shape of real calls.
+func TestGroupCallReceipt(t *testing.T) {
+	const alert = "Incoming group video call from Bao Tran. Answer it in the Zalo app."
+	for name, tc := range map[string]struct {
+		act  string
+		end  map[string]any
+		want string
+	}{
+		"caller hangs up":    {"group_cancel", map[string]any{"id": 7001, "hostCall": 222, "userId": 222, "receiverId": 111, "status": 3}, "📞 Missed group video call from Bao Tran"},
+		"answered on phone":  {"group_end_call", map[string]any{"id": 7001, "hostCall": 222, "fromId": 111, "userId": 111, "status": 0, "reason": 1}, "📞 Answered group video call from Bao Tran"},
+		"caller ends":        {"group_end_call", map[string]any{"id": 7001, "hostCall": 222, "fromId": 222, "receiverId": 111, "status": 0}, "📞 Missed group video call from Bao Tran"},
+		"server ends":        {"group_end_call", map[string]any{"id": 7001, "fromId": 0}, "📞 Missed group video call from Bao Tran"},
+		"declined on phone":  {"group_answer", map[string]any{"id": 7001, "fromId": 111, "status": 3}, "📞 Declined group video call from Bao Tran"},
+		"handled, unknown":   {"group_end_call", map[string]any{"id": 7001, "fromId": 111, "reason": 9}, "📞 Group video call from Bao Tran"},
+		"member leaves":      {"group_end_call", map[string]any{"id": 7001, "fromId": 333, "receiverId": 111}, ""},
+		"member leaves, new": {"group_end_call", map[string]any{"id": 7001, "userId": 333, "receiverId": 111}, ""},
+		"another call":       {"group_cancel", map[string]any{"id": 7002, "userId": 222}, ""},
+	} {
+		want := []string{alert}
+		if tc.want != "" {
+			want = append(want, tc.want)
+		}
+		b := newRecallBridge(t)
+		b.signal(voip("group_request", groupRing(7001, 1)))
+		b.signal(voip(tc.act, tc.end))
+		b.signal(voip(tc.act, tc.end))
+		t.Log(name)
+		b.wantAlerts(want...)
+		if tc.want == "" {
+			continue
+		}
+		// Like the log entry of a direct call, it does not push.
+		if got := b.matrix.sent[1]; got.content.MsgType != event.MsgNotice || got.as != "@bot:test" {
+			t.Errorf("%s: sent %s as %s", name, got.content.MsgType, got.as)
+		}
+		// The caller ends the call later, and a restart replays all of it.
+		later := voip("group_end_call", map[string]any{"id": 7001, "fromId": 222, "receiverId": 111})
+		b.signal(later)
+		b.calls = callTracker{}
+		b.open()
+		b.signal(voip("group_request", groupRing(7001, 1)), voip(tc.act, tc.end), later)
+		b.wantAlerts(want...)
+	}
+}
+
+func TestGroupCallReceiptWithoutAlert(t *testing.T) {
+	hangUp := voip("group_cancel", map[string]any{"id": 7001, "userId": 222, "receiverId": 111})
+	off := false
+	b := newRecallBridge(t)
+	b.connector.Config.CallStartNotices = &off
+	b.signal(voip("group_request", groupRing(7001, 0)))
+	b.signal(hangUp)
+	b.wantAlerts("📞 Missed group voice call from Bao Tran")
+
+	old := time.Now().Add(-callOverKeep - time.Minute).UnixMilli()
+	for name, ring := range map[string]map[string]any{
+		"own call":    with(groupRing(7001, 0), "hostCall", 111),
+		"not bridged": with(groupRing(7001, 0), "groupNoiseId", "43"),
+		"old replay":  with(groupRing(7001, 0), "ts", old),
+	} {
+		b = newRecallBridge(t)
+		b.signal(voip("group_request", ring), hangUp)
+		t.Log(name)
+		b.wantAlerts()
+	}
+
+	// Zalo logs a direct call itself.
+	b = newRecallBridge(t)
+	b.signal(voip("request", directRing(7001, 0, 0)))
+	b.signal(voip("cancel", map[string]any{"callId": 7001, "status": 4}))
+	b.wantAlerts("Incoming voice call. Answer it in the Zalo app.")
 }

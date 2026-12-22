@@ -19,6 +19,16 @@ const (
 	CallOver
 )
 
+// CallOutcome is how a group call ended for this account. It is empty if the
+// signal does not tell.
+type CallOutcome string
+
+const (
+	CallAnswered CallOutcome = "answered"
+	CallDeclined CallOutcome = "declined"
+	CallMissed   CallOutcome = "missed"
+)
+
 const (
 	CallTypeVoice = "voice"
 	CallTypeVideo = "video"
@@ -26,6 +36,12 @@ const (
 	// callStatusDelivered is the answer status that a phone reports when it
 	// starts to ring. It does not mean that anyone answered.
 	callStatusDelivered = "5"
+	callStatusAccepted  = "0"
+	callStatusRejected  = "3"
+
+	// groupEndAnswered is the reason in the group_end_call that this account's
+	// other sessions get when its phone answers. Seen in two real calls.
+	groupEndAnswered = "1"
 )
 
 // CallSignal is one voip control from the control queue. It only describes the
@@ -44,6 +60,7 @@ type CallSignal struct {
 	// CallType is empty if the control does not state it.
 	CallType        string
 	Status          string
+	Outcome         CallOutcome // Group calls that are over only.
 	TimestampMillis int64
 	// HasDetails tells a full call offer from a stub that only has an id.
 	HasDetails bool
@@ -116,6 +133,10 @@ func (sig *CallSignal) readGroup(data map[string]json.RawMessage, selfMediaUID s
 		return "g/" + sig.CallID + "/" + what + "/" + uid
 	}
 	from := positiveID(data["fromId"])
+	if from == "" {
+		from = positiveID(data["userId"])
+	}
+	bySelf := from != "" && (from == selfMediaUID || from == positiveID(data["receiverId"]))
 	switch sig.Act {
 	case "group_request":
 		sig.Stage = CallRinging
@@ -148,6 +169,11 @@ func (sig *CallSignal) readGroup(data map[string]json.RawMessage, selfMediaUID s
 		}
 	case "group_cancel", "group_end_call":
 		sig.Stage = CallOver
+		if !bySelf {
+			sig.Outcome = CallMissed
+		} else if wireID(data["reason"]) == groupEndAnswered {
+			sig.Outcome = CallAnswered
+		}
 		if sig.CallID != "" {
 			sig.OverKeys = []string{key("end", from)}
 		}
@@ -159,6 +185,11 @@ func (sig *CallSignal) readGroup(data map[string]json.RawMessage, selfMediaUID s
 			return
 		}
 		sig.Stage = CallOver
+		if bySelf && sig.Status == callStatusAccepted {
+			sig.Outcome = CallAnswered
+		} else if bySelf && sig.Status == callStatusRejected {
+			sig.Outcome = CallDeclined
+		}
 		if sig.CallID != "" {
 			sig.OverKeys = []string{key("answer", from)}
 		}

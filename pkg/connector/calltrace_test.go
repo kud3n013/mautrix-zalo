@@ -39,6 +39,23 @@ func TestCallShapeLogHasNoPrivateValues(t *testing.T) {
 	}
 }
 
+func TestIDMapFormShowsNoID(t *testing.T) {
+	for want, v := range map[string]any{
+		"object of 1, 9 digits to 19 digits":        map[string]any{"900100200": "2002000000000000002"},
+		"object of 1, 19 digits to 9 digits":        `{"2002000000000000002":900100200}`,
+		"list of 1 with [noiseId userId]":           []any{map[string]any{"userId": 900100200, "noiseId": "2002000000000000002"}},
+		"list of 2, 19 digits":                      []any{"2002000000000000002", "2002000000000000003"},
+		"empty list":                                []any{},
+		"empty object":                              map[string]any{},
+		"not an object":                             "2002000000000000002",
+		"object of 1, 6 characters to 6 characters": map[string]any{"SECRET": "SECRET"},
+	} {
+		if got := idMapForm(v); got != want {
+			t.Errorf("idMapForm(%v) = %q, want %q", v, got, want)
+		}
+	}
+}
+
 func TestUnknownFramesAreLoggedOnce(t *testing.T) {
 	var out bytes.Buffer
 	log := zerolog.New(&out)

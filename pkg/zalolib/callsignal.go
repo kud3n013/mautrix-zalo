@@ -47,12 +47,14 @@ const (
 // CallSignal is one voip control from the control queue. It only describes the
 // call: the relay addresses and session keys in the control are not kept.
 type CallSignal struct {
-	Act       string
-	Stage     CallStage
-	Group     bool
-	CallID    string // Empty if missing or invalid.
-	ChatID    string // Conversation id: the caller, or "g" + group id.
-	CallerUID string // Direct calls only.
+	Act    string
+	Stage  CallStage
+	Group  bool
+	CallID string // Empty if missing or invalid.
+	ChatID string // Conversation id: the caller, or "g" + group id.
+	// CallerUID is the caller's user id. In a group call it is a guess from an
+	// undocumented field, so check that it is a known person.
+	CallerUID string
 	// CallerName is the caller's name, or the host's name in a group call.
 	CallerName string
 	// Own is set when this account started the call.
@@ -153,6 +155,7 @@ func (sig *CallSignal) readGroup(data map[string]json.RawMessage, selfMediaUID s
 		host, self := positiveID(data["hostCall"]), positiveID(data["receiverId"])
 		sig.Own = host != "" && (host == self || host == selfMediaUID)
 		sig.CallerName = groupCallHost(data["partnerInfo"], host)
+		sig.CallerUID = noiseUID(data["mapNoiseId"], host)
 		if sig.CallID == "" {
 			return
 		}
@@ -207,6 +210,25 @@ func groupCallHost(raw json.RawMessage, host string) string {
 	for _, item := range items {
 		if member := contentObject(item); positiveID(member["userId"]) == host {
 			return strings.TrimSpace(wireString(member, "name"))
+		}
+	}
+	return ""
+}
+
+// noiseUID looks up the user id that messages use for a 32-bit call id. No
+// client reads mapNoiseId. "Noise id" is Zalo's name for the long ids, as in
+// groupNoiseId, but the direction of the map is not known, so accept both.
+func noiseUID(raw json.RawMessage, callUID string) string {
+	ids := contentObject(raw)
+	if callUID == "" || ids == nil {
+		return ""
+	}
+	if uid := positiveID(ids[callUID]); uid != "" {
+		return uid
+	}
+	for uid, value := range ids {
+		if positiveDigits(uid) && positiveID(value) == callUID {
+			return uid
 		}
 	}
 	return ""

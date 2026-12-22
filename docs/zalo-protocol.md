@@ -183,6 +183,8 @@ Because no real call has been seen, the debug log records shapes. `Zalo call sig
 | `group_answer` from this account with status 3 | Declined. Taken from `zalo-for-linux`, not seen yet |
 | Anything else from this account | The call, without an outcome |
 
+**Group caller.** `hostCall` is a 32-bit ID, which matches no person in Beeper. The signal also has `mapNoiseId`, which no reference client reads. The bridge assumes that it links the 32-bit IDs to the user IDs that messages use, because `groupNoiseId` is the long ID of the group. It accepts either direction, and only a result that is already a named person in Beeper and not this account. Then the alert and the receipt come from that person and read like the ones in a direct chat. Otherwise the bridge bot posts them with the name from `partnerInfo`. The debug log has the form of the map as `map_noise_id`, without its IDs.
+
 Real signals name the person in `fromId` or, in a `group_cancel`, only in `userId`. The end has no group ID or type, so the bridge remembers a ringing group call for 5 minutes. A restart during the ring can lose the receipt. The ID is `<chat>/call-log-<call ID>`, and the first outcome counts. The receipt has no duration, because no signal is known for this account leaving a call that others continue. A later phone sync could add the phone's own entry for the same call as a second line.
 
 For a direct call, the log entry arrives later as `chat.recommended` with `params` `{reason, isCaller, calltype, duration}`. It carries no call ID that is known, so it is not linked to the alert. A `recommened.misscall` was declined by this account if `isCaller` is 0 and `reason` is 3.

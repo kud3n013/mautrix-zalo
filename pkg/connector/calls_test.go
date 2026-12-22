@@ -92,8 +92,8 @@ func TestIncomingCallAlerts(t *testing.T) {
 		{"request", "Incoming voice call. Answer it in the Zalo app.", "@zalo_2002:test", directRing(7001, 0, 0)},
 		{"request", "Incoming video call. Answer it in the Zalo app.", "@zalo_2002:test", directRing(7001, 1, 0)},
 		{"request", "Incoming call. Answer it in the Zalo app.", "@zalo_2002:test", directRing(7001, 9, 0)},
-		{"group_request", "Incoming group voice call from Bao Tran. Answer it in the Zalo app.", "@bot:test", groupRing(7001, 0)},
-		{"group_request", "Incoming group video call. Answer it in the Zalo app.", "@bot:test", with(groupRing(7001, 1), "partnerInfo", nil)},
+		{"group_request", "Incoming voice call from Bao Tran. Answer it in the Zalo app.", "@bot:test", groupRing(7001, 0)},
+		{"group_request", "Incoming video call. Answer it in the Zalo app.", "@bot:test", with(groupRing(7001, 1), "partnerInfo", nil)},
 	} {
 		b := newRecallBridge(t)
 		b.signal(voip(tc.act, tc.data))
@@ -277,18 +277,18 @@ func TestCallMediaUID(t *testing.T) {
 // Zalo sends no log entry for a group call, so the bridge writes the receipt.
 // The first three ends have the shape of real calls.
 func TestGroupCallReceipt(t *testing.T) {
-	const alert = "Incoming group video call from Bao Tran. Answer it in the Zalo app."
+	const alert = "Incoming video call from Bao Tran. Answer it in the Zalo app."
 	for name, tc := range map[string]struct {
 		act  string
 		end  map[string]any
 		want string
 	}{
-		"caller hangs up":    {"group_cancel", map[string]any{"id": 7001, "hostCall": 222, "userId": 222, "receiverId": 111, "status": 3}, "📞 Missed group video call from Bao Tran"},
-		"answered on phone":  {"group_end_call", map[string]any{"id": 7001, "hostCall": 222, "fromId": 111, "userId": 111, "status": 0, "reason": 1}, "📞 Answered group video call from Bao Tran"},
-		"caller ends":        {"group_end_call", map[string]any{"id": 7001, "hostCall": 222, "fromId": 222, "receiverId": 111, "status": 0}, "📞 Missed group video call from Bao Tran"},
-		"server ends":        {"group_end_call", map[string]any{"id": 7001, "fromId": 0}, "📞 Missed group video call from Bao Tran"},
-		"declined on phone":  {"group_answer", map[string]any{"id": 7001, "fromId": 111, "status": 3}, "📞 Declined group video call from Bao Tran"},
-		"handled, unknown":   {"group_end_call", map[string]any{"id": 7001, "fromId": 111, "reason": 9}, "📞 Group video call from Bao Tran"},
+		"caller hangs up":    {"group_cancel", map[string]any{"id": 7001, "hostCall": 222, "userId": 222, "receiverId": 111, "status": 3}, "📞 Missed video call from Bao Tran"},
+		"answered on phone":  {"group_end_call", map[string]any{"id": 7001, "hostCall": 222, "fromId": 111, "userId": 111, "status": 0, "reason": 1}, "📞 Video call from Bao Tran"},
+		"caller ends":        {"group_end_call", map[string]any{"id": 7001, "hostCall": 222, "fromId": 222, "receiverId": 111, "status": 0}, "📞 Missed video call from Bao Tran"},
+		"server ends":        {"group_end_call", map[string]any{"id": 7001, "fromId": 0}, "📞 Missed video call from Bao Tran"},
+		"declined on phone":  {"group_answer", map[string]any{"id": 7001, "fromId": 111, "status": 3}, "📞 Declined video call from Bao Tran"},
+		"handled, unknown":   {"group_end_call", map[string]any{"id": 7001, "fromId": 111, "reason": 9}, "📞 Video call from Bao Tran"},
 		"member leaves":      {"group_end_call", map[string]any{"id": 7001, "fromId": 333, "receiverId": 111}, ""},
 		"member leaves, new": {"group_end_call", map[string]any{"id": 7001, "userId": 333, "receiverId": 111}, ""},
 		"another call":       {"group_cancel", map[string]any{"id": 7002, "userId": 222}, ""},
@@ -327,7 +327,7 @@ func TestGroupCallReceiptWithoutAlert(t *testing.T) {
 	b.connector.Config.CallStartNotices = &off
 	b.signal(voip("group_request", groupRing(7001, 0)))
 	b.signal(hangUp)
-	b.wantAlerts("📞 Missed group voice call from Bao Tran")
+	b.wantAlerts("📞 Missed voice call from Bao Tran")
 
 	old := time.Now().Add(-callOverKeep - time.Minute).UnixMilli()
 	for name, ring := range map[string]map[string]any{
@@ -346,4 +346,50 @@ func TestGroupCallReceiptWithoutAlert(t *testing.T) {
 	b.signal(voip("request", directRing(7001, 0, 0)))
 	b.signal(voip("cancel", map[string]any{"callId": 7001, "status": 4}))
 	b.wantAlerts("Incoming voice call. Answer it in the Zalo app.")
+}
+
+// With a known caller, a group call looks like a direct one.
+func TestGroupCallIsPostedAsTheCaller(t *testing.T) {
+	const caller = "2002000000000000002"
+	hangUp := voip("group_cancel", map[string]any{"id": 7001, "userId": 222, "receiverId": 111})
+	for name, tc := range map[string]struct {
+		ids   any
+		known bool
+	}{
+		"to the long id":       {map[string]any{"222": caller, "111": "9999"}, true},
+		"from the long id":     {map[string]any{caller: 222, "9999": 111}, true},
+		"as text":              {`{"222":"` + caller + `"}`, true},
+		"someone unknown":      {map[string]any{"222": "3003000000000000003"}, false},
+		"this account":         {map[string]any{"222": "9999"}, false},
+		"without the caller":   {map[string]any{"111": caller}, false},
+		"another form":         {[]any{map[string]any{"a": 222, "b": caller}}, false},
+		"broken":               {"x", false},
+		"missing":              {nil, false},
+		"not a user id at all": {map[string]any{"222": "a/b"}, false},
+	} {
+		b := newRecallBridge(t)
+		ghost, err := b.login.Bridge.GetGhostByID(t.Context(), caller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ghost.Name = "Bao Tran"
+		if err = b.login.Bridge.DB.Ghost.Update(t.Context(), ghost.Ghost); err != nil {
+			t.Fatal(err)
+		}
+		b.signal(voip("group_request", with(groupRing(7001, 1), "mapNoiseId", tc.ids)))
+		b.signal(hangUp)
+		t.Log(name)
+		as := "@bot:test"
+		if tc.known {
+			as = "@zalo_" + caller + ":test"
+			b.wantAlerts("Incoming video call. Answer it in the Zalo app.", "📞 Missed video call")
+		} else {
+			b.wantAlerts("Incoming video call from Bao Tran. Answer it in the Zalo app.", "📞 Missed video call from Bao Tran")
+		}
+		for _, sent := range b.matrix.sent {
+			if string(sent.as) != as {
+				t.Errorf("%s: %q sent as %s, want %s", name, sent.body, sent.as, as)
+			}
+		}
+	}
 }

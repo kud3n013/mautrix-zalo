@@ -38,7 +38,6 @@ Polls belong to group chats. Synced history shows them as text.
 
 ## 4. Later
 
-- [ ] Complete group member lists.
 - [ ] Captions on videos and files. Only photos support them now.
 - [ ] Location messages.
 - [ ] Start a new chat from Beeper.
@@ -49,4 +48,5 @@ Polls belong to group chats. Synced history shows them as text.
 - **Calls.** The bridge shows a call notice and does not carry audio or video.
 - **End-to-end encrypted Zalo chats.**
 - **Editing and threads.** No Zalo equivalent has been identified. Beeper is told they are unavailable.
+- **Complete group member lists, for now.** Beeper may show a member as joining the first time they write or react.
 - **Stickers in Beeper's own picker.** Beeper controls the picker.

@@ -37,7 +37,7 @@ Summary of what has been seen. The [roadmap](../ROADMAP.md) has the full status.
 | Mentions | From Beeper: reported working in a test group on 22 December 2026 | One that comes from Zalo, and one in a text reply |
 | Recalls | Your own messages, in a group, both directions | By someone else, in a direct chat, or a refusal |
 | Deletions | One, only for this account, in a group | For everyone, by a group admin |
-| Polls | Two poll messages in groups | Every poll request from the bridge, a poll control, and results in Beeper |
+| Polls | Poll messages in groups, reading a poll, votes, one poll created in Beeper, and results in Beeper | A poll control, a closed poll, an anonymous one, and one with hidden results |
 | Calls | A direct video call that was answered, a voice call that was cancelled, and group calls that were missed, answered and declined | A direct call that was declined |
 
 ## Evidence used
@@ -277,7 +277,7 @@ A recall whose target is not in Beeper waits up to 30 minutes, in case a copy is
 
 ## Polls
 
-Polls exist only in groups. This section follows the web client's code and `ctdozlite`. The live log has two real poll messages. The bridge has not sent a poll request yet.
+Polls exist only in groups. This section follows the web client's code and `ctdozlite`. Reading, voting and creating have worked in a real group.
 
 ### Events
 
@@ -312,6 +312,8 @@ The web client also has `option/add` (12083), `share` (12085) and `end` (12089).
 A poll is an `org.matrix.msc3381.poll.start` event. The results come from the poll results API instead of response events: votes can be anonymous or hidden, which events can't express, and one detail request has the exact totals. A poll with hidden results is `undisclosed`, and an edit makes it `disclosed` after this account votes. An added option is an edit too. When the poll is over, a `poll.end` event follows from the poll's creator.
 
 An answer ID is `zalo-<option_id>`. Beeper chooses the IDs for a poll that it creates, so `zalo_poll` stores them with the `option_id` that has the same text. Options can be added or reordered without changing what an answer means.
+
+The detail does not keep the order of the options: after votes, a real poll with three options came back as 1, 3, 2, probably with the most votes first. `zalo_poll` therefore stores the order that Beeper shows. New options go to the end, sorted by `option_id`, because those of a real poll rose in the order in which they were typed. This also keeps the order from revealing hidden results.
 
 A vote is sent once. The bridge reads the poll before it, to reject a closed poll or an old option, and after it, because `error_code: 0` does not prove that the vote counts.
 

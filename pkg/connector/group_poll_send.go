@@ -438,8 +438,15 @@ func (c *ZaloClient) adoptCreatedPoll(ctx context.Context, m zalolib.LiveMessage
 		if err != nil {
 			return false, err
 		}
-		same := func(a pollAnswer, o zalolib.PollOption) bool { return a.Text == o.Text }
-		if job.question != detail.Question || job.multi != detail.MultiChoice || !slices.EqualFunc(job.answers, detail.Options, same) {
+		// The order can have changed already.
+		var sent, found []string
+		for _, a := range job.answers {
+			sent = append(sent, a.Text)
+		}
+		for _, o := range detail.Options {
+			found = append(found, o.Text)
+		}
+		if job.question != detail.Question || job.multi != detail.MultiChoice || !sameOptions(sent, found) {
 			continue
 		}
 		if match != nil {

@@ -81,6 +81,8 @@ func (p *fakePoll) detail() string {
 		}
 		out.Options = append(out.Options, &o)
 	}
+	// Zalo doesn't keep the order once there are votes.
+	slices.SortStableFunc(out.Options, func(a, b *fakeOption) int { return b.Votes - a.Votes })
 	out.Count = len(voters)
 	raw, _ := json.Marshal(out)
 	return `{"error_code":0,"data":` + string(raw) + `}`
@@ -299,7 +301,7 @@ func (b *pollBridge) restart() {
 }
 
 func lunch(id int64) *fakePoll {
-	return &fakePoll{ID: id, Group: "42", Creator: "3003", Question: "Lunch?", Options: []*fakeOption{{ID: 9007199254740997, Text: "Phở"}, {ID: 12, Text: "Cơm"}}}
+	return &fakePoll{ID: id, Group: "42", Creator: "3003", Question: "Lunch?", Options: []*fakeOption{{ID: 9007199254740997, Text: "Phở"}, {ID: 9007199254740998, Text: "Cơm"}}}
 }
 
 const phở = "zalo-9007199254740997"
@@ -312,7 +314,7 @@ func TestShowPollAndKeepItCurrent(t *testing.T) {
 	sent := b.starts()[0]
 	start := startOf(sent)
 	if sent.as != "@zalo_3003:test" || start.Kind != pollKindDisclosed || start.MaxSelections != 1 || start.Question.Text != "Lunch?" ||
-		!slices.Equal(answersOf(start), []string{phở + "=Phở", "zalo-12=Cơm"}) || sent.body != "📊 Lunch?\n1. Phở\n2. Cơm" {
+		!slices.Equal(answersOf(start), []string{phở + "=Phở", "zalo-9007199254740998=Cơm"}) || sent.body != "📊 Lunch?\n1. Phở\n2. Cơm" {
 		t.Fatalf("got %+v from %s: %q", start, sent.as, sent.body)
 	}
 	if b.pending() != 0 {
@@ -320,7 +322,7 @@ func TestShowPollAndKeepItCurrent(t *testing.T) {
 	}
 
 	// A vote adds nothing to the timeline. Beeper reads the results itself.
-	p.vote("4004", "12")
+	p.vote("4004", "9007199254740998")
 	b.receive(b.event("701", "vote", "4004", p.ID))
 	if b.wantSent("poll.start"); b.count("detail") != 1 || b.pending() != 0 {
 		t.Fatal("a vote asked Zalo for the poll", b.calls)
@@ -328,17 +330,17 @@ func TestShowPollAndKeepItCurrent(t *testing.T) {
 	p.vote("9999", "9007199254740997")
 	got := b.results("700")
 	if got.Closed || got.TotalVoters != 2 || !reflect.DeepEqual(*got.Answers[0], bridgev2.PollAnswerResult{ID: phở, Voters: 1, Chosen: true, RecentVoters: []networkid.UserID{"9999"}}) ||
-		!reflect.DeepEqual(*got.Answers[1], bridgev2.PollAnswerResult{ID: "zalo-12", Voters: 1, RecentVoters: []networkid.UserID{"4004"}}) {
+		!reflect.DeepEqual(*got.Answers[1], bridgev2.PollAnswerResult{ID: "zalo-9007199254740998", Voters: 1, RecentVoters: []networkid.UserID{"4004"}}) {
 		t.Fatalf("results: %+v %+v %+v", got, got.Answers[0], got.Answers[1])
 	}
 
 	// An added option edits the poll, also after a restart, and only once.
 	b.restart()
-	p.Options = append(p.Options, &fakeOption{ID: 13, Text: "Bún"})
+	p.Options = append(p.Options, &fakeOption{ID: 9007199254740999, Text: "Bún"})
 	b.receive(b.event("702", "update", "4004", p.ID))
 	b.wantSent("poll.start", "poll.start edit")
 	edit := b.starts()[1]
-	if edit.as != "@zalo_3003:test" || edit.raw["com.beeper.dont_render_edited"] != true || !slices.Equal(answersOf(startOf(edit)), []string{phở + "=Phở", "zalo-12=Cơm", "zalo-13=Bún"}) {
+	if edit.as != "@zalo_3003:test" || edit.raw["com.beeper.dont_render_edited"] != true || !slices.Equal(answersOf(startOf(edit)), []string{phở + "=Phở", "zalo-9007199254740998=Cơm", "zalo-9007199254740999=Bún"}) {
 		t.Fatalf("edit: %+v", edit)
 	}
 	b.results("700")
@@ -363,14 +365,14 @@ func TestResultsFindMissedChanges(t *testing.T) {
 	p := lunch(7)
 	b := newPollBridge(t, p)
 	b.receive(b.event("700", "create", "3003", 7))
-	p.Options = append(p.Options, &fakeOption{ID: 13, Text: "Bún"})
+	p.Options = append(p.Options, &fakeOption{ID: 9007199254740999, Text: "Bún"})
 	p.Expires = time.Now().Add(-time.Minute).UnixMilli()
 	if got := b.results("700"); !got.Closed || len(got.Answers) != 3 {
 		t.Fatalf("results: %+v", got)
 	}
 	b.wantSent("poll.start", "poll.start edit", "poll.end")
 	// A control does the same for a poll in Beeper, and ignores any other.
-	p.Options = append(p.Options, &fakeOption{ID: 14, Text: "Xôi"})
+	p.Options = append(p.Options, &fakeOption{ID: 9007199254741000, Text: "Xôi"})
 	for _, poll := range []string{"7", "8"} {
 		if err := b.pollControl(t.Context(), "g42", poll); err != nil {
 			t.Fatal(err)
@@ -391,11 +393,14 @@ func TestAnonymousPollNamesNobody(t *testing.T) {
 	var log bytes.Buffer
 	b.login.Log = zerolog.New(&log)
 	// The bridge first hears of an older poll when somebody votes.
-	p.vote("4004", "12")
+	p.vote("4004", "9007199254740998")
 	b.receive(b.event("701", "vote", "4004", 7))
 	b.wantSent("poll.start")
 	if as := b.starts()[0].as; as != "@zalo_3003:test" {
 		t.Fatal("poll sent as ", as)
+	}
+	if got := answersOf(startOf(b.starts()[0])); got[0] != phở+"=Phở" {
+		t.Fatal("the order shows the votes ", got)
 	}
 	got := b.results("701")
 	if got.TotalVoters != 1 || got.Answers[1].Voters != 1 || got.Answers[1].RecentVoters != nil {
@@ -424,7 +429,7 @@ func TestAnonymousPollNamesNobody(t *testing.T) {
 func TestHiddenResults(t *testing.T) {
 	p := lunch(7)
 	p.Hide = true
-	p.vote("4004", "12")
+	p.vote("4004", "9007199254740998")
 	b := newPollBridge(t, p)
 	b.receive(b.event("700", "create", "3003", 7))
 	if kind := startOf(b.starts()[0]).Kind; kind != pollKindUndisclosed {
@@ -443,7 +448,7 @@ func TestHiddenResults(t *testing.T) {
 	if kind := startOf(b.starts()[1]).Kind; kind != pollKindDisclosed {
 		t.Fatal("kind after the vote ", kind)
 	}
-	for _, answers := range [][]string{{"zalo-12"}, nil} {
+	for _, answers := range [][]string{{"zalo-9007199254740998"}, nil} {
 		if err := b.vote("700", answers...); !errors.Is(err, errPollFinalVote) {
 			t.Fatal(answers, err)
 		}
@@ -457,7 +462,7 @@ func TestHiddenResults(t *testing.T) {
 	q.Hide = true
 	b = newPollBridge(t, q)
 	b.receive(b.event("700", "create", "3003", 8))
-	q.vote("9999", "12")
+	q.vote("9999", "9007199254740998")
 	b.receive(b.event("701", "vote", "0", 8))
 	b.wantSent("poll.start", "poll.start edit")
 }
@@ -518,11 +523,46 @@ func TestPollIsSentAfterMatrixFailure(t *testing.T) {
 	}
 }
 
+func TestPollKeepsItsOrder(t *testing.T) {
+	p := lunch(7)
+	b := newPollBridge(t, p)
+	b.receive(b.event("700", "create", "3003", 7))
+	p.vote("4004", "9007199254740998")
+	b.results("700")
+	b.restart()
+	if got := b.results("700"); got.Answers[0].ID != phở || got.Answers[1].Voters != 1 {
+		t.Fatalf("results: %+v %+v", got.Answers[0], got.Answers[1])
+	}
+	b.wantSent("poll.start")
+	p.Options = append(p.Options, &fakeOption{ID: 9007199254740999, Text: "Bún"})
+	p.vote("5005", "9007199254740999")
+	p.vote("6006", "9007199254740999")
+	b.results("700")
+	b.wantSent("poll.start", "poll.start edit")
+	if got := answersOf(startOf(b.starts()[1])); !slices.Equal(got, []string{phở + "=Phở", "zalo-9007199254740998=Cơm", "zalo-9007199254740999=Bún"}) {
+		t.Fatal(got)
+	}
+
+	// The same for a poll that was created in Beeper.
+	b = newPollBridge(t)
+	if err := b.create(matrixPoll(b, "g42", "$poll", 1, "A", "B", "C")); err != nil {
+		t.Fatal(err)
+	}
+	remoteID := fmt.Sprint("poll:", b.next)
+	if err := b.vote(remoteID, "3"); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.results(remoteID); got.Answers[0].ID != "1" || !got.Answers[2].Chosen {
+		t.Fatalf("results: %+v %+v", got.Answers[0], got.Answers[2])
+	}
+	b.wantSent()
+}
+
 func TestFailedPollEditIsRepeated(t *testing.T) {
 	p := lunch(7)
 	b := newPollBridge(t, p)
 	b.receive(b.event("700", "create", "3003", 7))
-	p.Options = append(p.Options, &fakeOption{ID: 13, Text: "Bún"})
+	p.Options = append(p.Options, &fakeOption{ID: 9007199254740999, Text: "Bún"})
 	b.matrix.fail = errors.New("offline")
 	b.results("700")
 	b.matrix.fail = nil
@@ -583,8 +623,8 @@ func TestVoteInPoll(t *testing.T) {
 		t.Fatal("the vote was not checked afterwards ", ids)
 	}
 	step(nil, 1, phở) // Already chosen.
-	step(nil, 2, "zalo-12")
-	step(errPollOneChoice, 2, phở, "zalo-12")
+	step(nil, 2, "zalo-9007199254740998")
+	step(errPollOneChoice, 2, phở, "zalo-9007199254740998")
 	step(errPollOldOption, 2, "zalo-99")
 	step(errPollOldOption, 2, "1")
 	step(nil, 3)
@@ -592,10 +632,10 @@ func TestVoteInPoll(t *testing.T) {
 		t.Fatal("the vote was not withdrawn")
 	}
 	p.Multi = true
-	step(nil, 4, phở, "zalo-12", phở)
+	step(nil, 4, phở, "zalo-9007199254740998", phở)
 	// An option that was added since is known by its id.
-	p.Options = append(p.Options, &fakeOption{ID: 13, Text: "Bún"})
-	step(nil, 5, "zalo-13")
+	p.Options = append(p.Options, &fakeOption{ID: 9007199254740999, Text: "Bún"})
+	step(nil, 5, "zalo-9007199254740999")
 
 	p.Expires = time.Now().Add(-time.Second).UnixMilli()
 	step(errPollOver, 5, phở)
@@ -618,7 +658,7 @@ func TestVoteInPoll(t *testing.T) {
 
 func TestVoteRequest(t *testing.T) {
 	b := newPollBridge(t, lunch(7))
-	for _, options := range [][]string{{"9007199254740997", "12"}, {}} {
+	for _, options := range [][]string{{"9007199254740997", "9007199254740998"}, {}} {
 		if err := b.session.(pollSession).votePoll(t.Context(), "7", options); err != nil {
 			t.Fatal(err)
 		}
@@ -718,7 +758,7 @@ func TestCreatePoll(t *testing.T) {
 		t.Fatal("voted for the wrong option ", err)
 	}
 	got := b.results(remoteID)
-	if ids := []string{got.Answers[0].ID, got.Answers[1].ID, got.Answers[2].ID}; !slices.Equal(ids, []string{"zalo-1", "1", "2"}) || !got.Answers[2].Chosen {
+	if ids := []string{got.Answers[0].ID, got.Answers[1].ID, got.Answers[2].ID}; !slices.Equal(ids, []string{"1", "2", "zalo-1"}) || !got.Answers[1].Chosen {
 		t.Fatal("answers ", ids)
 	}
 	b.wantSent("poll.start edit")
@@ -827,7 +867,8 @@ func TestCreatePollWithoutConfirmation(t *testing.T) {
 	b.polls["51"] = &q
 	b.receive(b.event("802", "create", "0", 51))
 	b.wantSent("poll.start", "poll.start")
-	// The echo proves that it worked.
+	// The echo proves that it worked, also if somebody has voted already.
+	b.polls[fmt.Sprint(mine)].vote("4004", "9007199254741002")
 	b.receive(b.event("800", "create", "0", mine))
 	b.wantSent("poll.start", "poll.start")
 	part := b.message(fmt.Sprint("poll:", mine))

@@ -33,13 +33,13 @@ An item is done when it passes the checks in the [development guide](docs/develo
 
 ## 3. Polls
 
-Polls belong to group chats. Synced history shows them as text. All three parts are built from the code of Zalo's web client and `ctdozlite`, and checked only against a simulated server. Use a small test group for the live checks.
+Polls belong to group chats. Synced history shows them as text. All three parts are built from the code of Zalo's web client and `ctdozlite`. They were first used with a real group on 23 December 2026.
 
 | Status | Feature | Direction | Evidence | Notes |
 | --- | --- | --- | --- | --- |
-| Needs live check | Show polls and results | Zalo to Beeper | Known | Two real poll events have the expected form. Beeper reads the results through its poll results API, which no self-hosted Zalo room has used yet. Still to confirm: that Beeper asks for the results, on desktop and on mobile, and that an added option and a closed poll show up. |
-| Needs live check | Vote | Beeper to Zalo | Known | Voting, changing a vote and withdrawing it. The bridge reads the poll again to check each vote. `ctdozlite` has voted and changed a vote in a real group. Withdrawing with an empty list comes from the web client's code. |
-| Needs live check | Create a poll | Beeper to Zalo | Known | The request comes from the web client. Still to confirm: that the poll appears once in Beeper and that voting in it works there. |
+| Needs live check | Show polls and results | Zalo to Beeper | Known | A real poll appeared in Beeper, and Beeper asks the bridge for the results. Zalo returned the options in another order after votes, which also moved them in Beeper. The bridge now keeps the order; this fix still needs a live check. Still to confirm: an added option, a closed poll, an anonymous poll, a poll with hidden results, and Beeper on mobile. |
+| Needs live check | Vote | Beeper to Zalo | Known | Confirmed in a real group, in a poll from Zalo and in one from Beeper. The bridge reads the poll again to check each vote. Still to confirm: withdrawing a vote. |
+| Done | Create a poll | Beeper to Zalo | Known | Confirmed in a real group with a multiple-choice poll. It was created once, appeared once in Beeper, and voting in it worked. |
 | Open | Close a poll, add an option | Beeper to Zalo | Known | The Zalo requests are known. The bridge framework does not pass on the end of a poll, and Beeper has no way to add an option. |
 
 ## 4. Later

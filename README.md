@@ -36,7 +36,7 @@ You run the bridge yourself, on your own computer or server. It signs in to Zalo
 | Reactions ¹ | Partly checked | Partly checked, six emoji |
 | Recalled messages (thu hồi) | Partly checked | Partly checked, your own messages only |
 | Messages deleted only for you | Partly checked | No |
-| Polls in groups ¹ | Built, not checked yet | Built, not checked yet |
+| Polls in groups ¹ | Partly checked | Partly checked |
 | Group members ¹ | Partly checked | No |
 | Call alerts ¹ | Partly checked | No. You answer in the Zalo app |
 | Read receipts | Best effort | No |
@@ -278,11 +278,11 @@ These are marked "partly checked" [above](#what-works): they are built, but some
 
 ### Polls
 
-Polls work only in groups, and they need the realtime connection. They are built, but not checked with real chats yet.
+Polls work only in groups, and they need the realtime connection. Showing a poll, voting and creating a poll have worked in a real group. Closed, anonymous and hidden polls are not checked yet.
 
 - **Seeing a poll:** A new Zalo poll appears in Beeper as a poll. An older one appears when something next happens to it. While the poll is on screen, Beeper asks the bridge for the results about once a minute, so a vote can take that long to show.
 - **Voting:** You can vote, change your vote and withdraw it. If a poll hides its results until you vote, Beeper hides them too, and Zalo doesn't let you change that vote.
-- **Creating a poll:** You can allow one choice, or any number of choices. Zalo needs 2 to 30 different options of up to 120 characters, and a question of up to 200. The bridge refuses anything else and gives a reason. Members can't add options to a poll that you create in Beeper.
+- **Creating a poll:** In Beeper Desktop, click **+** next to the message box and choose **Create Poll**. You can allow one choice, or any number of choices. Zalo needs 2 to 30 different options of up to 120 characters, and a question of up to 200. The bridge refuses anything else and gives a reason. Members can't add options to a poll that you create in Beeper.
 - **Only in Zalo:** adding options, setting a deadline and closing a poll.
 - **Anonymous polls:** Beeper shows only the totals. History from your phone can still contain lines about who voted.
 - **If Zalo does not confirm** a vote or a new poll, Beeper shows an error, and the bridge does not send it again. Look in Zalo before you repeat it.

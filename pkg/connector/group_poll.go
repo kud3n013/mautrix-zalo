@@ -3,6 +3,7 @@
 package connector
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -10,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,7 +50,9 @@ const (
 )
 
 // zalo_poll links a poll to its message in Beeper. shown is false while there
-// is only a text line. answers is set for a poll created in Beeper, which chose the answer ids.
+// is only a text line. answers has the options in the order
+// that Beeper shows, because Zalo returns them in another order after votes.
+// For a poll created in Beeper, it also has the ids that Beeper chose.
 const pollSchema = `CREATE TABLE IF NOT EXISTS zalo_poll (
  login_id TEXT NOT NULL, chat TEXT NOT NULL, poll_id TEXT NOT NULL, message TEXT NOT NULL,
  shown BOOLEAN NOT NULL, hidden BOOLEAN NOT NULL DEFAULT false, ended BOOLEAN NOT NULL DEFAULT false,
@@ -108,8 +112,9 @@ func (s *deliveryStore) savePoll(ctx context.Context, login string, row *pollRow
 	return err
 }
 
-// matchAnswers finds the option_id of each answer chosen in Beeper. Creation
-// rejects equal options, so the text identifies one.
+// matchAnswers finds the option_id of each answer chosen in Beeper, and adds
+// the options that are new. Creation rejects equal options, so the text
+// identifies one.
 func (row *pollRow) matchAnswers(detail zalolib.PollDetail) (changed bool) {
 	taken := map[string]bool{}
 	for _, a := range row.answers {
@@ -123,16 +128,30 @@ func (row *pollRow) matchAnswers(detail zalolib.PollDetail) (changed bool) {
 			}
 		}
 	}
+	// Option ids rise in the order the author typed them. The order of the
+	// detail can follow the votes, which may have to stay hidden.
+	added := slices.SortedFunc(slices.Values(detail.Options), func(a, b zalolib.PollOption) int {
+		return cmp.Or(cmp.Compare(len(a.ID), len(b.ID)), cmp.Compare(a.ID, b.ID))
+	})
+	for _, o := range added {
+		if !taken[o.ID] {
+			row.answers = append(row.answers, pollAnswer{ID: pollAnswerPrefix + o.ID, Text: o.Text, Option: o.ID})
+			changed = true
+		}
+	}
 	return changed
 }
 
-func (row *pollRow) answerID(option string) string {
+// each calls f for every option of the poll in the order that Beeper shows.
+// matchAnswers must have seen the detail.
+func (row *pollRow) each(detail zalolib.PollDetail, f func(answerID string, o zalolib.PollOption)) {
 	for _, a := range row.answers {
-		if a.Option == option {
-			return a.ID
+		for _, o := range detail.Options {
+			if o.ID == a.Option {
+				f(a.ID, o)
+			}
 		}
 	}
-	return pollAnswerPrefix + option
 }
 
 func (row *pollRow) optionID(answer string) string {
@@ -171,9 +190,9 @@ func pollCard(start event.PollStart) string {
 // undisclosed until this account has voted.
 func (row *pollRow) render(detail zalolib.PollDetail) event.PollStart {
 	answers := make([]pollAnswer, 0, len(detail.Options))
-	for _, o := range detail.Options {
-		answers = append(answers, pollAnswer{ID: row.answerID(o.ID), Text: o.Text})
-	}
+	row.each(detail, func(id string, o zalolib.PollOption) {
+		answers = append(answers, pollAnswer{ID: id, Text: o.Text})
+	})
 	return pollStart(detail.Question, answers, detail.MultiChoice, detail.Hidden())
 }
 
@@ -358,6 +377,7 @@ func (c *ZaloClient) showPoll(ctx context.Context, m zalolib.LiveMessage, detail
 		return err
 	}
 	row := &pollRow{chat: m.ConversationID, id: detail.ID, message: m.ID(), shown: true, hidden: detail.Hidden()}
+	row.matchAnswers(detail)
 	start := row.render(detail)
 	// Claim the poll before it is queued, so that the next event finds it.
 	if err = s.savePoll(ctx, login, row); err != nil {
@@ -565,11 +585,12 @@ func (c *ZaloClient) FetchPollResults(ctx context.Context, portal *bridgev2.Port
 func (c *ZaloClient) pollResults(row *pollRow, detail zalolib.PollDetail) *bridgev2.PollResults {
 	results := &bridgev2.PollResults{Closed: detail.Over(time.Now())}
 	hidden := detail.Hidden()
+	row.matchAnswers(detail)
 	if !hidden {
 		results.TotalVoters = detail.Voters()
 	}
-	for _, o := range detail.Options {
-		answer := &bridgev2.PollAnswerResult{ID: row.answerID(o.ID)}
+	row.each(detail, func(id string, o zalolib.PollOption) {
+		answer := &bridgev2.PollAnswerResult{ID: id}
 		if !hidden {
 			answer.Voters, answer.Chosen = o.Votes, o.Chosen(string(c.remoteUserID))
 			for _, uid := range o.Voters {
@@ -579,6 +600,6 @@ func (c *ZaloClient) pollResults(row *pollRow, detail zalolib.PollDetail) *bridg
 			}
 		}
 		results.Answers = append(results.Answers, answer)
-	}
+	})
 	return results
 }

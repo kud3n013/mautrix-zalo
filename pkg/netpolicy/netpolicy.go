@@ -11,7 +11,7 @@
 //   - AllowZalo permits HTTPS and WSS on port 443 to official Zalo-owned domains
 //     (zalo.me, zaloapp.com, zdn.vn, zadn.vn), dialed over IPv4.
 //   - AllowZaloFiles permits anonymous HTTPS downloads on dlfl.vn, flchat.vn, dlmd.me
-//     and numbered video-stal hosts on mdchat.me.
+//     and numbered video-stal and hot-f*-zvc hosts on mdchat.me.
 //
 // Other names, metadata addresses, proxies, URL userinfo, and other schemes
 // are rejected before any dial. There is no general "allow the public
@@ -253,8 +253,9 @@ func (p Policy) checkRequest(r *http.Request) error {
 }
 
 // Group videos redirect to a numbered host and sometimes a second
-// regional edge, e.g. video-stal-25-te-can-ovh-1.mdchat.me.
-var videoEdge = regexp.MustCompile(`^video-stal-[0-9]+(-[a-z0-9]+)*[.]mdchat[.]me$`)
+// regional edge, e.g. video-stal-25-te-can-ovh-1.mdchat.me. Popular videos
+// go from dlmd.me through hot-f105-zvc.mdchat.me and back to dlmd.me.
+var videoEdge = regexp.MustCompile(`^(video-stal-[0-9]+(-[a-z0-9]+)*|hot-f[0-9]+-zvc)[.]mdchat[.]me$`)
 
 // IsZaloFileHost identifies Zalo's file service as observed on upload
 // completion and in the desktop file client. Old history links on dlfl.me are

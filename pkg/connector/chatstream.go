@@ -5,6 +5,7 @@ package connector
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/rs/zerolog"
 
@@ -14,7 +15,7 @@ import (
 	"go.mau.fi/mautrix-zalo/pkg/zalolib/transport"
 )
 
-func newSocketRunner(session phoneSyncSession, params phoneSyncParams, log zerolog.Logger) *phonesync.Runner {
+func (c *ZaloClient) newSocketRunner(session phoneSyncSession, params phoneSyncParams, log zerolog.Logger) *phonesync.Runner {
 	runner := phonesync.NewRunner(session, log.With().Str("component", "phonesync").Logger())
 	dial := func(ctx context.Context, rawURL string, headers map[string]string) (phonesync.WSConn, error) {
 		return netpolicy.Policy{AllowZalo: true}.DialWebSocket(ctx, rawURL, headers)
@@ -27,9 +28,15 @@ func newSocketRunner(session phoneSyncSession, params phoneSyncParams, log zerol
 	query := "zpw_ver=" + transport.ZPWVer + "&zpw_type=" + transport.ZPWType
 	runner.Socket = phonesync.NewSocket(dial, params.WS, query, headers, log.With().Str("component", "zalo_ws").Logger(), func(evt phonesync.Event) {
 		runner.HandleEvent(evt)
-		if receiver, ok := session.(interface{ recordMediaControl(map[string]any) }); ok && zalolib.RouteEvent(evt.Cmd) == zalolib.EventControl {
-			data, _ := evt.Payload["data"].(map[string]any)
-			items, _ := data["controls"].([]any)
+		if zalolib.RouteEvent(evt.Cmd) != zalolib.EventControl {
+			return
+		}
+		data, _ := evt.Payload["data"].(map[string]any)
+		items, _ := data["controls"].([]any)
+		for _, sig := range c.ringingCalls(items, callMediaUID(params.Sek), time.Now()) {
+			go c.alertCall(c.login.Log.WithContext(context.Background()), sig)
+		}
+		if receiver, ok := session.(interface{ recordMediaControl(map[string]any) }); ok {
 			for _, item := range items {
 				if ctrl, ok := item.(map[string]any); ok {
 					receiver.recordMediaControl(ctrl)
@@ -51,7 +58,7 @@ func (c *ZaloClient) runChatStream(ctx context.Context, cursor string, gate *rec
 	if params.Sek == "" || params.UIN == "" {
 		return errors.New("zalo: chat stream requires a complete session")
 	}
-	runner := newSocketRunner(session, params, c.login.Log)
+	runner := c.newSocketRunner(session, params, c.login.Log)
 	runner.Socket.OnChatRecovery = gate.set
 	if err := runner.Socket.EnableChat(params.UIN, cursor, save); err != nil {
 		return err
@@ -108,7 +115,7 @@ func (c *ZaloClient) phoneRunner(ctx context.Context, session phoneSyncSession, 
 	if state.stream != nil {
 		return state.stream, func() {}
 	}
-	runner := newSocketRunner(session, params, *zerolog.Ctx(ctx))
+	runner := c.newSocketRunner(session, params, *zerolog.Ctx(ctx))
 	sockCtx, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	state.socketDone = done

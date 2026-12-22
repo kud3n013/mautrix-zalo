@@ -18,6 +18,8 @@ type Config struct {
 	PollIntervalSeconds int    `yaml:"poll_interval_seconds"`
 	// PhoneSyncOnLogin asks the phone for message history after a new login.
 	PhoneSyncOnLogin *bool `yaml:"phone_sync_on_login"`
+	// CallStartNotices posts a message in the chat when a Zalo call rings.
+	CallStartNotices *bool `yaml:"call_start_notices"`
 
 	displaynameTemplate *template.Template `yaml:"-"`
 }
@@ -47,6 +49,12 @@ func (c *Config) PostProcess() error {
 // sync. It defaults to true, matching Zalo PC which offers the sync on login.
 func (c *Config) SyncPhoneOnLogin() bool {
 	return c == nil || c.PhoneSyncOnLogin == nil || *c.PhoneSyncOnLogin
+}
+
+// NotifyCallStart reports whether an incoming call posts a notification. It
+// defaults to true, like the same option in mautrix-whatsapp.
+func (c *Config) NotifyCallStart() bool {
+	return c == nil || c.CallStartNotices == nil || *c.CallStartNotices
 }
 
 // DisplaynameParams are the variables available to displayname_template.
@@ -80,6 +88,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Str, "displayname_template")
 	helper.Copy(up.Int, "poll_interval_seconds")
 	helper.Copy(up.Bool, "phone_sync_on_login")
+	helper.Copy(up.Bool, "call_start_notices")
 }
 
 func (z *ZaloConnector) GetConfig() (example string, data any, upgrader up.Upgrader) {

@@ -290,7 +290,7 @@ func TestLoadUserLoginAndConfig(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(ExampleConfig), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if len(doc) != 3 || doc["displayname_template"] == nil || doc["poll_interval_seconds"] == nil || doc["phone_sync_on_login"] != true {
+	if len(doc) != 4 || doc["displayname_template"] == nil || doc["poll_interval_seconds"] == nil || doc["phone_sync_on_login"] != true || doc["call_start_notices"] != true {
 		t.Fatalf("example keys = %#v", doc)
 	}
 	for _, banned := range []string{"homeserver:", "appservice:", "encryption:", "logging:"} {

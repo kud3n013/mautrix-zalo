@@ -54,6 +54,8 @@ type Network struct {
 	PollIntervalSeconds int
 	// PhoneSyncOnLogin is nil when the key is absent (default on).
 	PhoneSyncOnLogin *bool
+	// CallStartNotices is nil when the key is absent (default on).
+	CallStartNotices *bool
 }
 
 // PollInterval returns the configured interval. It does not start a poller.
@@ -177,6 +179,7 @@ var defaultNetworkKeys = map[string]struct{}{
 	"displayname_template":  {},
 	"poll_interval_seconds": {},
 	"phone_sync_on_login":   {},
+	"call_start_notices":    {},
 }
 
 // forbiddenNetworkKeys are rejected even if a caller allow-lists them.
@@ -344,6 +347,12 @@ func validateNetworkMap(m map[string]any, opt Options) (Network, error) {
 				return Network{}, fmt.Errorf("%w: phone_sync_on_login must be a boolean", ErrNetwork)
 			}
 			net.PhoneSyncOnLogin = &b
+		case "call_start_notices":
+			b, ok := v.(bool)
+			if !ok {
+				return Network{}, fmt.Errorf("%w: call_start_notices must be a boolean", ErrNetwork)
+			}
+			net.CallStartNotices = &b
 		}
 	}
 	if !seenDisplay || !seenPoll {

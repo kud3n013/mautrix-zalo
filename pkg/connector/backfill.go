@@ -701,18 +701,29 @@ func callNoticeText(n *zalolib.LiveNotice) string {
 	if n == nil {
 		return "📞 Call"
 	}
+	call := "call"
+	if n.CallType != "" {
+		call = n.CallType + " call"
+	}
 	var body string
 	switch n.Action {
 	case zalolib.ActionMissCall:
-		body = "📞 Missed call"
+		switch {
+		case n.CallOutgoing:
+			body = "📞 Outgoing " + call + ", not answered"
+		case n.CallDeclined:
+			body = "📞 Declined " + call
+		default:
+			body = "📞 Missed " + call
+		}
 	case zalolib.ActionCalling:
-		body = "📞 Outgoing call"
+		body = "📞 Outgoing " + call
 	case zalolib.ActionReceiveCall:
-		body = "📞 Incoming call"
+		body = "📞 Incoming " + call
 	default:
-		body = "📞 Call"
+		body = "📞 " + strings.ToUpper(call[:1]) + call[1:]
 	}
-	if n.DurationSeconds != nil {
+	if n.DurationSeconds != nil && *n.DurationSeconds >= 0.5 {
 		secs := int64(*n.DurationSeconds + 0.5)
 		body += fmt.Sprintf(" (%d:%02d)", secs/60, secs%60)
 	}

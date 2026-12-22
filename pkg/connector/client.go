@@ -63,6 +63,7 @@ type ZaloClient struct {
 	avatarFailed  map[string]time.Time
 
 	historyFailures historyFailures
+	calls           callTracker
 }
 
 type remoteAvatarDownloader interface {

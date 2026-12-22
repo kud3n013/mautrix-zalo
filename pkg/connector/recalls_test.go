@@ -38,6 +38,7 @@ type recallSend struct {
 	as      id.UserID
 	redacts id.EventID
 	body    string
+	content *event.MessageEventContent
 	// unmarked asks the client not to show that a message was deleted.
 	unmarked bool
 }
@@ -83,7 +84,7 @@ func (i recallIntent) SendMessage(_ context.Context, _ id.RoomID, _ event.Type, 
 	case *event.RedactionEventContent:
 		sent.redacts, sent.unmarked = c.Redacts, c.DontRenderPlaceholder
 	case *event.MessageEventContent:
-		sent.body = c.Body
+		sent.body, sent.content = c.Body, c
 	}
 	i.m.sent = append(i.m.sent, sent)
 	return &mautrix.RespSendEvent{EventID: id.EventID("$sent" + string(rune('a'+len(i.m.sent))))}, nil

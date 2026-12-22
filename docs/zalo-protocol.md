@@ -180,6 +180,7 @@ Because no real call has been seen, the debug log records shapes. `Zalo call sig
 | --- | --- |
 | `group_cancel` or `group_end_call` from the host or 0 | Missed |
 | `group_end_call` from this account with `reason` 1 | Answered. Seen in two calls that were answered on the phone |
+| `group_end_call` from this account with `reason` 2 | Declined. Seen in one call that was declined on the phone |
 | `group_answer` from this account with status 3 | Declined. Taken from `zalo-for-linux`, not seen yet |
 | Anything else from this account | The call, without an outcome |
 

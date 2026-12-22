@@ -285,6 +285,7 @@ func TestGroupCallReceipt(t *testing.T) {
 	}{
 		"caller hangs up":    {"group_cancel", map[string]any{"id": 7001, "hostCall": 222, "userId": 222, "receiverId": 111, "status": 3}, "📞 Missed video call from Bao Tran"},
 		"answered on phone":  {"group_end_call", map[string]any{"id": 7001, "hostCall": 222, "fromId": 111, "userId": 111, "status": 0, "reason": 1}, "📞 Video call from Bao Tran"},
+		"declined, call end": {"group_end_call", map[string]any{"id": 7001, "hostCall": 222, "fromId": 111, "userId": 111, "status": 0, "reason": 2}, "📞 Declined video call from Bao Tran"},
 		"caller ends":        {"group_end_call", map[string]any{"id": 7001, "hostCall": 222, "fromId": 222, "receiverId": 111, "status": 0}, "📞 Missed video call from Bao Tran"},
 		"server ends":        {"group_end_call", map[string]any{"id": 7001, "fromId": 0}, "📞 Missed video call from Bao Tran"},
 		"declined on phone":  {"group_answer", map[string]any{"id": 7001, "fromId": 111, "status": 3}, "📞 Declined video call from Bao Tran"},

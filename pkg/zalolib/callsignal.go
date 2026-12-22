@@ -39,9 +39,11 @@ const (
 	callStatusAccepted  = "0"
 	callStatusRejected  = "3"
 
-	// groupEndAnswered is the reason in the group_end_call that this account's
-	// other sessions get when its phone answers. Seen in two real calls.
+	// These are the reasons in the group_end_call that this account's other
+	// sessions get when its phone answers or declines. Both come from real
+	// calls.
 	groupEndAnswered = "1"
+	groupEndDeclined = "2"
 )
 
 // CallSignal is one voip control from the control queue. It only describes the
@@ -174,8 +176,10 @@ func (sig *CallSignal) readGroup(data map[string]json.RawMessage, selfMediaUID s
 		sig.Stage = CallOver
 		if !bySelf {
 			sig.Outcome = CallMissed
-		} else if wireID(data["reason"]) == groupEndAnswered {
+		} else if reason := wireID(data["reason"]); reason == groupEndAnswered {
 			sig.Outcome = CallAnswered
+		} else if reason == groupEndDeclined {
+			sig.Outcome = CallDeclined
 		}
 		if sig.CallID != "" {
 			sig.OverKeys = []string{key("end", from)}

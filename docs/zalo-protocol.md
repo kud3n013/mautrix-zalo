@@ -44,7 +44,7 @@ A successful response supplies `zpw_enk`, the numeric user id, display name, and
 
 ## Chat and history transport
 
-`getfriends` and profile lookup populate direct contacts. The PC group directory uses `getlg/v4` followed by `getmg-v2` with zero versions for names. A group has a `g` prefix locally, and a bare `grid` on the wire. Direct texts use `sms` and group texts use `group/sendmsg`.
+`getfriends` and profile lookup populate direct contacts. The PC group directory uses `getlg/v4` followed by `getmg-v2` with zero versions for names and members. A group has a `g` prefix locally, and a bare `grid` on the wire. Direct texts use `sms` and group texts use `group/sendmsg`.
 
 With `ZALO_CHAT_STREAM=1` the authenticated socket pulls advertised chat queues. A 533 missing-ID announcement triggers a 570 request. Each parsed page and its checkpoint commit together before fetching more. A rejected page leaves the previous checkpoint intact. HTTP `get-last-msgs` provides a baseline and periodic reconciliation. Read state from `get-last-seen` is best effort. Command 12009 requires a JSON-encoded `param` containing `group` and `oneone` lists of bare conversation IDs (up to 50 each). Replay retention and cursor expiry behavior still need live outage tests.
 
@@ -57,6 +57,8 @@ Text that quotes a message uses `/api/message/quote` (command 11771) on the chat
 An incoming item carries `quote` with `globalMsgId`, `cliMsgId` and `msg`. Sync V2 has the same data in the message metadata.
 
 ## Mentions
+
+Beeper can mention only people who are in the Matrix room. `getmg-v2` lists a group's members in `memVerList` as `<uid>_<version>` strings, with `creatorId` and `adminIds` beside it. Both the web client and ctdozlite read it this way. The bridge adds those members to the room in small batches, loads unknown profiles 50 at a time, and leaves out people whose name it cannot find. The log line "Added Zalo group members" gives the counts. Nothing yet confirms that the list is complete for large groups.
 
 Only group messages have mentions. This section follows the web client's code. No real one has been sent or received by the bridge yet.
 

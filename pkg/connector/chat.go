@@ -39,6 +39,7 @@ func (c *ZaloClient) GetChatInfo(ctx context.Context, portal *bridgev2.Portal) (
 	if err != nil {
 		return nil, err
 	}
+	c.queueGroupMembers(chat)
 	return info, nil
 }
 
@@ -127,6 +128,7 @@ func (c *ZaloClient) chatResync(ctx context.Context, chat RemoteChat) (*simpleve
 			LogContext: func(log zerolog.Context) zerolog.Context {
 				return log.Str("chat_id", chat.ID)
 			},
+			PostHandleFunc: func(context.Context, *bridgev2.Portal) { c.queueGroupMembers(chat) },
 		},
 		ChatInfo: info,
 	}, nil
@@ -181,9 +183,9 @@ func groupSafeChat(chat RemoteChat) RemoteChat {
 	return chat
 }
 
-// groupChatInfo builds a group room. The member list is partial (group
-// member listing is not implemented), so it always includes the logged-in
-// user and is never marked full.
+// groupChatInfo builds a group room. Its members are added afterwards by
+// syncGroupMembers, so the list always includes the logged-in user and is
+// never marked full.
 func (c *ZaloClient) groupChatInfo(chat RemoteChat) (*bridgev2.ChatInfo, error) {
 	if !zalolib.IsGroupConversationID(chat.ID) {
 		return nil, fmt.Errorf("zalo: group chat id %q has no %q prefix", chat.ID, zalolib.GroupIDPrefix)

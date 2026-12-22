@@ -47,6 +47,8 @@ type RemoteChat struct {
 	Title   string
 	Kind    ChatKind
 	Members []RemoteUser
+	// MemberIDs lists the members of a group. Their profiles are not loaded.
+	MemberIDs []string
 }
 
 // RemoteMessage is one Zalo message. UnsupportedReason non-empty means the

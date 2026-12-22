@@ -71,7 +71,7 @@ func (s *liveSession) ListGroups(ctx context.Context) ([]RemoteChat, error) {
 				continue
 			}
 			profile, _ := info[id].(map[string]any)
-			groups = append(groups, RemoteChat{ID: zalolib.GroupConversationID(id), Kind: ChatKindGroup, Title: firstString(profile, "name", "groupName", "displayName")})
+			groups = append(groups, RemoteChat{ID: zalolib.GroupConversationID(id), Kind: ChatKindGroup, Title: firstString(profile, "name", "groupName", "displayName"), MemberIDs: groupMemberIDs(profile)})
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -93,6 +93,7 @@ func mergeGroups(chats, groups []RemoteChat) []RemoteChat {
 			if g.Title != "" {
 				chats[i].Title = g.Title
 			}
+			chats[i].MemberIDs = g.MemberIDs
 			continue
 		}
 		index[g.ID] = len(chats)

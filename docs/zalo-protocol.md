@@ -70,7 +70,7 @@ An incoming item carries `quote` with `globalMsgId`, `cliMsgId` and `msg`. Sync 
 
 `content.data` is an object or a JSON string with `groupId` (or `group_id`), `updateMembers` as a list of `{id, dName, avatar, type}`, `sourceId` for the person who did it, `totalMembers`, `version` and `time` in milliseconds. The bridge applies a signal that is at most 5 minutes old. An older one can be a replay, so it only starts a check. So does one that names this account.
 
-**Check.** `getlg/v4` returns a version for every group. Each group signal carries the group's new version, and the web client loads only the groups whose version differs from its own. The bridge does the same every 15 minutes, which is one request if nothing has changed. The versions inside `memVerList` belong to the people's profiles and are not used.
+**Check.** `getlg/v4` returns a version for every group. Each group signal carries the group's new version, and the web client loads only the groups whose version differs from its own. The bridge does the same a minute after it connects and then every 15 minutes, which is one request if nothing has changed. The versions inside `memVerList` belong to the people's profiles and are not used.
 
 **Removal.** The bridge removes a person after a recent `leave` or `remove_member` that names them, or when a complete list does not have them. A list is complete only if all of these are true:
 
@@ -78,11 +78,17 @@ An incoming item carries `quote` with `globalMsgId`, `cliMsgId` and `msg`. Sync 
 - This account is on it.
 - `setting.lockViewMember`, which hides members from ordinary members, is off.
 
+**Short lists.** After the first import of 69 groups, four lists were far too short: 2 of 110 members, 8 of 148, 2 of 604 and 4 of 992. The likely cause is a limit that Zalo offers for communities. According to [Zalo's help](https://help.zalo.me/huong-dan/chuyen-muc/tro-chuyen-nhom/quyen-xem-danh-sach-thanh-vien/), leaders can choose that ordinary members see only the leaders, can mention only them, and cannot see who joins or leaves. The web client reloads a group when `lockViewMember` changes, and adds a new admin itself if the group is locked and the list lacks them, so the server must be shortening the list. The log did not have the setting when these groups were loaded, so this is not confirmed for the four.
+
+The bridge does not look for the hidden members in another way. Leaders and people who write are listed, and nobody is removed because of a short list.
+
+`getgi/v2` (command 11162) returns members page by page in `currentMems` and `admins`, with `mpage`, `mcount` and `hasMoreMember`. The bridge does not use it. The web client asks for a next page only if the previous page had `hasMoreMember: 1`, never because `memVerList` is short. It has also retired that path: its defaults are `enable_flow_v2: true` and `drop_legacy_ginfo_api: 1`, and then `getmg-v2` is its only source.
+
 A signal wins over a list that was requested up to a minute after it, and an older list never replaces a newer one. This account is never removed.
 
 **Notices.** Zalo shows a line in the chat when someone joins, so Beeper shows one too if a recent signal names a single person. Departures are always silent: Zalo has a way to leave without telling the group, and no field is known that marks it.
 
-The log line "Updated Zalo group members" gives the counts. `skipped` are people without a name, and `unlisted` is how many more members Zalo counts than it lists. "Zalo group member signal" has the act, age, counts and key names of each signal.
+The log line "Updated Zalo group members" gives the counts. `skipped` are people without a name, and `unlisted` is how many more members Zalo counts than it lists. `hidden` is `lockViewMember`, and `group_type` and `group_sub_type` are Zalo's own codes, whose meaning is not confirmed. Each check writes "Checked Zalo group members" with the number of groups whose list is `complete`, `hidden`, `short` without being hidden, or `missing`. "Zalo group member signal" has the act, age, counts and key names of each signal.
 
 ## Mentions
 

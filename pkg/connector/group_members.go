@@ -4,6 +4,7 @@ package connector
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -72,6 +73,8 @@ type memberSync struct {
 	changes map[string]map[string]memberChange
 	// synced is the last list that was applied in full.
 	synced map[string]syncedRoster
+	// states is what kind of list each group last had.
+	states map[string]string
 }
 
 type syncedRoster struct {
@@ -200,7 +203,34 @@ func (m *memberSync) outdated(job memberJob) bool {
 	return !job.signalled() && m.synced[job.chat].at.After(job.roster.At)
 }
 
+func (m *memberSync) setState(chat, state string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.states == nil {
+		m.states = make(map[string]string)
+	}
+	m.states[chat] = state
+}
+
+// countStates returns how many of the groups have each kind of list.
+func (m *memberSync) countStates(groups []string) map[string]int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	counts := make(map[string]int)
+	for _, group := range groups {
+		state, ok := m.states[zalolib.GroupConversationID(group)]
+		if !ok {
+			state = "missing"
+		}
+		counts[state]++
+	}
+	return counts
+}
+
 func (c *ZaloClient) queueGroupMembers(chat RemoteChat) {
+	if zalolib.IsGroupConversationID(chat.ID) {
+		c.members.setState(chat.ID, chat.Roster.state(string(c.remoteUserID)))
+	}
 	if zalolib.IsGroupConversationID(chat.ID) && len(chat.Roster.IDs) > 0 {
 		c.members.add(memberJob{chat: chat.ID, roster: chat.Roster})
 	}
@@ -288,13 +318,15 @@ type memberDirectory interface {
 }
 
 // runMemberCheck finds changes that were not signalled, or that came while the
-// bridge was away. The groups were loaded at connect, so it starts by waiting.
+// bridge was away. The first check is soon after the groups were loaded at
+// connect, to report what kind of lists they have.
 func (c *ZaloClient) runMemberCheck(ctx context.Context) {
 	directory, ok := c.session.(memberDirectory)
 	if !ok {
 		return
 	}
 	_, poke := c.members.signals()
+	notify(poke)
 	for {
 		timer := time.NewTimer(memberCheckInterval)
 		select {
@@ -323,6 +355,12 @@ func (c *ZaloClient) checkGroupMembers(ctx context.Context, directory memberDire
 	if err != nil {
 		return err
 	}
+	groups := slices.Collect(maps.Keys(versions))
+	defer func() {
+		counts := c.members.countStates(groups)
+		zerolog.Ctx(ctx).Info().Int("groups", len(groups)).Int("changed", len(versions)).Int("complete", counts["complete"]).
+			Int("short", counts["short"]).Int("hidden", counts["hidden"]).Int("missing", counts["missing"]).Msg("Checked Zalo group members")
+	}()
 	for group, version := range versions {
 		if c.members.upToDate(zalolib.GroupConversationID(group), version) {
 			delete(versions, group)
@@ -393,7 +431,8 @@ func (c *ZaloClient) syncGroupMembers(ctx context.Context, job *memberJob) time.
 	}
 	if unlisted := max(0, job.roster.Total-len(job.roster.IDs)); job.added+job.removed+job.unnamed+unlisted > 0 {
 		log.Info().Bool("signalled", job.signalled()).Int("listed", len(job.roster.IDs)).Int("total", job.roster.Total).
-			Bool("complete", job.roster.complete(string(c.remoteUserID))).Int("added", job.added).Int("removed", job.removed).
+			Bool("complete", job.roster.complete(string(c.remoteUserID))).Bool("hidden", job.roster.Hidden).
+			Str("group_type", job.roster.Type).Str("group_sub_type", job.roster.SubType).Int("added", job.added).Int("removed", job.removed).
 			Int("skipped", job.unnamed).Int("unlisted", unlisted).Msg("Updated Zalo group members")
 	}
 	return 0
@@ -588,6 +627,7 @@ func groupRoster(profile map[string]any) GroupRoster {
 		}
 	}
 	roster.Total, _ = strconv.Atoi(firstString(profile, "totalMember"))
+	roster.Type, roster.SubType = safeNumber(profile["type"]), safeNumber(profile["subType"])
 	setting, _ := profile["setting"].(map[string]any)
 	hidden := setting["lockViewMember"]
 	roster.Hidden = boolValue(hidden) || firstString(setting, "lockViewMember") == "1"

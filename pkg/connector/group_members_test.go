@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -430,6 +431,76 @@ func TestMembersLeaveAndRejoin(t *testing.T) {
 	want("a later list", "7000")
 	if len(c.members.changes) != 0 {
 		t.Fatal("kept settled changes", c.members.changes)
+	}
+}
+
+// A community can limit its list to the leaders. Turning that on must not empty
+// the room, and it is not a reason to ask Zalo again and again.
+func TestShortListRemovesNobody(t *testing.T) {
+	c, matrix, loader, createRoom := newMemberRoom(t, 120)
+	createRoom()
+	at := time.Now()
+	c.queueGroupMembers(RemoteChat{ID: "g77", Roster: fullRoster(120, at)})
+	c.syncAll(t.Context())
+	loads := len(loader.loads)
+	for i, raw := range []string{
+		`{"memVerList":["7000_1","9999_1"],"creatorId":"7000","totalMember":121,"type":2,"subType":1,"setting":{"lockViewMember":1}}`,
+		`{"memVerList":["7000_1","9999_1"],"creatorId":"7000","totalMember":121}`,
+		`{"memVerList":["7000_1","9999_1"],"creatorId":"7000","totalMember":2,"setting":{"lockViewMember":true}}`,
+		`{"memVerList":["7000_1","9999_1"],"creatorId":"7000"}`,
+		`{"memVerList":[],"totalMember":121}`,
+		`{}`,
+	} {
+		var profile map[string]any
+		if err := decodeJSON([]byte(raw), &profile); err != nil {
+			t.Fatal(err)
+		}
+		roster := groupRoster(profile)
+		if i == 0 && (roster.Type != "2" || roster.SubType != "1" || !roster.Hidden) {
+			t.Fatalf("%+v", roster)
+		}
+		roster.Version, roster.At = fmt.Sprint("short", i), at.Add(time.Duration(i+1)*time.Minute)
+		c.queueGroupMembers(RemoteChat{ID: "g77", Roster: roster})
+		c.syncAll(t.Context())
+		if joined := matrix.joined(); len(joined) != 120 {
+			t.Fatal(raw, len(joined))
+		}
+		if len(roster.IDs) > 0 && !c.members.upToDate("g77", roster.Version) {
+			t.Fatal("the short list would be loaded at every check", raw)
+		}
+	}
+	if len(loader.loads) != loads {
+		t.Fatal("asked for profiles again")
+	}
+}
+
+func TestMemberCheckSummary(t *testing.T) {
+	c, _, _, _ := newMemberRoom(t, 0)
+	directory := &memberDirectoryStub{versions: map[string]string{}}
+	for group, roster := range map[string]GroupRoster{
+		"1": {IDs: []string{"9999", "8"}, Total: 2, Version: "1"},
+		"2": {IDs: []string{"9999"}, Total: 1, Version: "1"},
+		"3": {IDs: []string{"9999", "8"}, Total: 600, Version: "1"},
+		"4": {IDs: []string{"9999", "8"}, Total: 600, Hidden: true, Version: "1"},
+		"5": {Version: "1"},
+		"6": {IDs: []string{"9999"}, Total: 1, Version: "1"}, // No longer in the directory.
+	} {
+		c.queueGroupMembers(RemoteChat{ID: "g" + group, Roster: roster})
+		c.members.applied("g"+group, roster)
+		if group != "6" {
+			directory.versions[group] = "1"
+		}
+	}
+	directory.versions["7"] = "1"
+	c.members.applied("g7", GroupRoster{Version: "1"})
+	var out strings.Builder
+	log := zerolog.New(&out)
+	if err := c.checkGroupMembers(log.WithContext(t.Context()), directory); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"level":"info","groups":6,"changed":0,"complete":2,"short":1,"hidden":1,"missing":2,"message":"Checked Zalo group members"}`
+	if got := strings.TrimSpace(out.String()); got != want {
+		t.Fatal(got)
 	}
 }
 

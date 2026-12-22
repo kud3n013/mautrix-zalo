@@ -64,6 +64,7 @@ type ZaloClient struct {
 
 	historyFailures historyFailures
 	calls           callTracker
+	members         memberSync
 }
 
 type remoteAvatarDownloader interface {

@@ -40,14 +40,20 @@ func (*mentionMatrix) ParseGhostMXID(user id.UserID) (networkid.UserID, bool) {
 // addMentionBridge gives the client a bridge that knows a few ghosts.
 func addMentionBridge(t *testing.T, c *ZaloClient) {
 	t.Helper()
+	addTestBridge(t, c, &mentionMatrix{retryMatrix{bot: &faultDownload{}}})
+}
+
+func addTestBridge(t *testing.T, c *ZaloClient, matrix bridgev2.MatrixConnector) {
+	t.Helper()
 	db, err := dbutil.NewWithDialect(t.TempDir()+"/bridge.db", "sqlite3")
 	if err != nil {
 		t.Fatal(err)
 	}
 	db.RawDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
-	br := bridgev2.NewBridge("test", db, zerolog.Nop(), nil, &mentionMatrix{retryMatrix{bot: &faultDownload{}}}, c.connector, func(*bridgev2.Bridge) bridgev2.CommandProcessor { return nil })
+	br := bridgev2.NewBridge("test", db, zerolog.Nop(), nil, matrix, c.connector, func(*bridgev2.Bridge) bridgev2.CommandProcessor { return nil })
 	br.Config.SplitPortals = true
+	br.BackgroundCtx = t.Context()
 	if err = br.DB.Upgrade(t.Context()); err != nil {
 		t.Fatal(err)
 	}

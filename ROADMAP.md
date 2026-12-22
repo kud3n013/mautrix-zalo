@@ -21,7 +21,7 @@ An item is done when it passes the checks in the [development guide](docs/develo
 | Status | Feature | Direction | Evidence | Notes |
 | --- | --- | --- | --- | --- |
 | Needs live check | Reactions | Both | Known | Built for Zalo's six default emoji: add and remove, with several different ones per person. Zalo accepted and echoed both from Beeper, in a direct chat and a group. Another person's reaction in a group appears in Beeper and goes away when they remove it. Still to confirm: how reactions from Beeper look in the Zalo app. Zalo's wider reaction set is not supported. |
-| Needs live check | Quoted replies | Both | Known | Built for direct and group chats, and for history from the next phone transfer. Only a text message can quote from Beeper. Zalo reports success even for a wrong quote, so check the reply in the Zalo app. History imported by earlier builds has no quotes. |
+| Needs live check | Quoted replies | Both | Known | Built for direct and group chats, and for history from the next phone transfer. Only a text message can quote from Beeper. Confirmed in both directions in a group. Still to confirm: a reply from Beeper in a direct chat, which uses another endpoint. Zalo reports success even for a wrong quote, so check it in the Zalo app. History imported by earlier builds has no quotes. |
 | Open | Recalled messages | Zalo to Beeper | Known | Remove the message in Beeper. |
 | Open | Recall own message | Beeper to Zalo | Known | Find out Zalo's time limit and report a refusal clearly. |
 | Open | Mentions | Both | Partial | Group chats only. |

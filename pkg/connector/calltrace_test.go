@@ -20,16 +20,19 @@ func TestCallShapeLogHasNoPrivateValues(t *testing.T) {
 		"session": "SECRET-session", "rtpAddress": "192.0.2.7:9100", "SECRET key": 1, "900100200300": 1,
 		"params": `{"Dname":"SECRET-name","sessId":"SECRET-sess","status":0,"extendData":"{\"callType\":1,\"serverAddr\":[{\"rtp\":\"192.0.2.8:1\"}]}"}`}
 	b.signal(voip("request", direct), voip("SECRET act!", direct))
-	b.signal(voip("group_request", with(with(groupRing(7001, 7), "groupName", "SECRET-group"), "ts", 1)))
+	b.signal(voip("group_request", with(with(with(groupRing(7001, 7), "groupName", "SECRET-group"), "ts", 1), "groupNoiseId", "4200100200300")))
+	b.signal(voip("group_end_call", map[string]any{"id": 7001, "hostCall": 222, "fromId": 111, "userId": 222, "reason": 2}))
+	b.signal(voip("group_end_call", map[string]any{"id": 7001, "hostCall": 222, "fromId": 0, "userId": 333, "reason": "SECRET"}))
 	log := out.String()
-	for _, private := range []string{"SECRET", "192.0.2", "900100200300", "Bao", "2002", "222"} {
+	for _, private := range []string{"SECRET", "192.0.2", "900100200300", "4200100200300", "Bao", "2002", "222", "333"} {
 		if strings.Contains(log, private) {
 			t.Errorf("log contains %q: %s", private, log)
 		}
 	}
 	for _, want := range []string{`"level":"debug"`, `"cmd":601`, `"group":false`, `"group":true`, `"act":"request"`, `"act":"group_request"`, `"act":"(other)"`,
 		`"params_keys":["Dname","extendData","sessId","status"]`, `"extend_data_keys":["callType","serverAddr"]`, `"raw_call_type":"1"`, `"raw_call_type":"7"`,
-		`"status":"(other)"`, `"params_status":"0"`, `"rtpAddress"`, `"partnerInfo"`, `"no_alert":"too old"`} {
+		`"status":"(other)"`, `"params_status":"0"`, `"rtpAddress"`, `"partnerInfo"`, `"no_alert":"too old"`,
+		`"group_noise_id":"13 digits"`, `"reason":"2"`, `"fromId_is":"self"`, `"userId_is":"host"`, `"fromId_is":"server"`, `"userId_is":"other"`, `"reason":"(other)"`} {
 		if !strings.Contains(log, want) {
 			t.Errorf("log lacks %s: %s", want, log)
 		}

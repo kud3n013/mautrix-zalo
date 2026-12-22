@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/rs/zerolog"
 
@@ -79,7 +80,7 @@ func shapeKeys(obj map[string]any) []string {
 }
 
 // addCallShape describes a voip control without its private values.
-func addCallShape(log *zerolog.Event, ctrl map[string]any) {
+func addCallShape(log *zerolog.Event, ctrl map[string]any, mediaUID string) {
 	content := wireObject(ctrl["content"])
 	data := wireObject(content["data"])
 	log.Str("act", safeName(content["act"])).Strs("data_keys", shapeKeys(data))
@@ -106,6 +107,39 @@ func addCallShape(log *zerolog.Event, ctrl map[string]any) {
 	if status := safeNumber(data["status"]); status != "" {
 		log.Str("status", status)
 	}
+	if reason := safeNumber(data["reason"]); reason != "" {
+		log.Str("reason", reason)
+	}
+	if noise, ok := data["groupNoiseId"]; ok {
+		log.Str("group_noise_id", idForm(noise))
+	}
+	// Who ended a group call tells an answered call from a missed one.
+	for _, name := range []string{"fromId", "userId"} {
+		if who, ok := data[name]; ok {
+			log.Str(name+"_is", callRole(fmt.Sprint(who), fmt.Sprint(data["hostCall"]), mediaUID))
+		}
+	}
+}
+
+// idForm describes an id without showing it.
+func idForm(v any) string {
+	s := fmt.Sprint(v)
+	if s != "" && strings.Trim(s, "0123456789") == "" {
+		return fmt.Sprintf("%d digits", len(s))
+	}
+	return fmt.Sprintf("%d characters", len(s))
+}
+
+func callRole(uid, host, self string) string {
+	switch uid {
+	case "", "0":
+		return "server"
+	case self:
+		return "self"
+	case host:
+		return "host"
+	}
+	return "other"
 }
 
 // frameTrace logs the first frame of each kind that is not a call signal, in

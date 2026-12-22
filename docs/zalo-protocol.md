@@ -123,7 +123,7 @@ A call signal is an item in the control queue (commands 601 and 603) with `conte
 | --- | --- | --- |
 | Starts to ring | `request` | `group_request` |
 | Call ID | `callId` | `id` |
-| Chat | `uidN`, the caller's user ID | `groupId` |
+| Chat | `uidN`, the caller's user ID | `groupNoiseId`, taken to be the ID that messages use (no client explains it). `groupId` is a 32-bit ID and matched no chat in a real call |
 | Caller | `uidN`; `uidFrom` is the same person's 32-bit ID | `hostCall`, a 32-bit ID. `partnerInfo[]` has the name |
 | This account | `uidTo` | `receiverId` |
 | Type | `params.extendData.callType` | `callType` (clients differ; the bridge follows `zalo-for-linux`) |

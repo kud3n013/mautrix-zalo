@@ -119,10 +119,14 @@ func (sig *CallSignal) readGroup(data map[string]json.RawMessage, selfMediaUID s
 	switch sig.Act {
 	case "group_request":
 		sig.Stage = CallRinging
-		group := wireID(data["groupId"])
-		group = strings.TrimPrefix(strings.TrimPrefix(group, "group_"), "g")
-		if positiveDigits(group) {
-			sig.ChatID = "g" + group
+		// Like uidN and uidFrom in a direct call, groupNoiseId is the id that
+		// messages use and groupId is a 32-bit one.
+		for _, name := range []string{"groupNoiseId", "groupId"} {
+			group := strings.TrimPrefix(strings.TrimPrefix(wireID(data[name]), "group_"), "g")
+			if positiveDigits(group) {
+				sig.ChatID = "g" + group
+				break
+			}
 		}
 		sig.CallType = callType(data["callType"])
 		host, self := positiveID(data["hostCall"]), positiveID(data["receiverId"])

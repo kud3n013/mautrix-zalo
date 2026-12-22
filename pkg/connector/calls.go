@@ -102,7 +102,7 @@ func (c *ZaloClient) ringingCalls(cmd uint16, controls []any, mediaUID string, n
 	for i, sig := range signals {
 		log := c.login.Log.Debug().Uint16("cmd", cmd).Bool("group", sig.Group).Str("call_id", sig.CallID).
 			Bool("has_details", sig.HasDetails)
-		addCallShape(log, raw[i])
+		addCallShape(log, raw[i], mediaUID)
 		if sig.TimestampMillis != 0 {
 			log.Dur("age", now.Sub(time.UnixMilli(sig.TimestampMillis)))
 		}

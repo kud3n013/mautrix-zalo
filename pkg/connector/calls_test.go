@@ -40,7 +40,7 @@ func directRing(callID int, callType any, age time.Duration) map[string]any {
 }
 
 func groupRing(callID int, callType any) map[string]any {
-	return map[string]any{"id": callID, "groupId": 42, "hostCall": 222, "receiverId": 111, "callType": callType, "groupName": "Team",
+	return map[string]any{"id": callID, "groupId": 77, "groupNoiseId": "42", "hostCall": 222, "receiverId": 111, "callType": callType, "groupName": "Team",
 		"ts":          fmt.Sprint(time.Now().UnixMilli()),
 		"callSetting": map[string]any{"session": "s"},
 		"partnerInfo": []any{map[string]any{"userId": 222, "name": "Bao\nTran"}}}
@@ -138,8 +138,9 @@ func TestCallsThatDoNotAlert(t *testing.T) {
 		"own call":            voip("request", with(directRing(7001, 0, 0), "uidN", "9999")),
 		"own call, media id":  voip("request", with(directRing(7001, 0, 0), "uidFrom", testMediaUID)),
 		"own group call":      voip("group_request", with(groupRing(7001, 0), "hostCall", 111)),
-		"group not bridged":   voip("group_request", with(groupRing(7001, 0), "groupId", 43)),
-		"no group":            voip("group_request", with(groupRing(7001, 0), "groupId", nil)),
+		"group not bridged":   voip("group_request", with(groupRing(7001, 0), "groupNoiseId", "43")),
+		"only the short id":   voip("group_request", with(groupRing(7001, 0), "groupNoiseId", nil)),
+		"no group":            voip("group_request", with(with(groupRing(7001, 0), "groupNoiseId", nil), "groupId", nil)),
 		"stub":                voip("answer", stub),
 		"ringing elsewhere":   voip("ring_ring", stub),
 		"unknown act":         voip("requested", directRing(7001, 0, 0)),

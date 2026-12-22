@@ -26,6 +26,7 @@ import (
 type phoneSyncState struct {
 	mu         sync.Mutex
 	running    bool
+	watching   bool // an import watcher is running
 	cancel     context.CancelFunc
 	stream     *phonesync.Runner
 	socketDone chan struct{}
@@ -137,7 +138,11 @@ func (c *ZaloClient) startPhoneSync(reason, onlyThread string, reply func(string
 			c.phoneSync.cancel = nil
 			c.phoneSync.mu.Unlock()
 		}()
-		c.runPhoneSync(ctx, session, reply, reason, onlyThread)
+		if reason == "login" {
+			c.runFirstSync(ctx, session, reply)
+			return
+		}
+		_ = c.runPhoneSync(ctx, session, reply, reason, onlyThread)
 	}()
 	return nil
 }
@@ -153,21 +158,28 @@ func (c *ZaloClient) CancelPhoneSync() bool {
 	return true
 }
 
-func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession, reply func(string), reason, onlyThread string) {
+func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession, reply func(string), reason, onlyThread string) error {
+	// The sync that sign-in starts retries by itself. Its caller reports
+	// failures, and only messages that need the user are sent on the way.
+	first := reason == "login"
+	fail := reply
+	if first {
+		fail = func(string) {}
+	}
 	full := reason == "full" || onlyThread != ""
 	recovery := reason == "recover"
 	log := zerolog.Ctx(ctx)
 	identity, err := c.syncIdentity(ctx)
 	if err != nil {
 		log.Err(err).Msg("Phone sync identity unavailable")
-		reply("Couldn't start the phone message sync: " + err.Error())
-		return
+		fail("Couldn't start the phone message sync: " + err.Error())
+		return err
 	}
 	defer identity.Wipe()
 	params := session.phoneSyncParams()
 	if params.Sek == "" || params.UIN == "" {
-		reply("Couldn't start the phone message sync: the Zalo session is incomplete.")
-		return
+		fail("Couldn't start the phone message sync: the Zalo session is incomplete.")
+		return errors.New("the Zalo session is incomplete")
 	}
 	runner, release := c.phoneRunner(ctx, session, params)
 	defer release()
@@ -179,13 +191,13 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 	cancelWait()
 	if err != nil {
 		log.Warn().Err(err).Msg("Zalo control socket did not connect")
-		reply("Couldn't connect to Zalo's realtime service for the phone sync. Try again with `sync-phone`.")
-		return
+		fail("Couldn't connect to Zalo's realtime service for the phone sync. Try again with `sync-phone`.")
+		return err
 	}
 	// Let the queued controls (including transfer_after_login) arrive first.
 	select {
 	case <-ctx.Done():
-		return
+		return ctx.Err()
 	case <-time.After(2 * time.Second):
 	}
 
@@ -217,8 +229,11 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 			if p.Stage == lastStage && p.Stage != phonesync.StageReceiving {
 				return
 			}
-			first := p.Stage != lastStage
+			newStage := p.Stage != lastStage
 			lastStage = p.Stage
+			if first && p.Stage != phonesync.StagePhoneIdle {
+				return
+			}
 			switch p.Stage {
 			case phonesync.StageWaitingConfirm:
 				reply("📲 Your phone is showing the sync request. Tap **Sync** (Đồng bộ) in Zalo on the phone to continue.")
@@ -229,7 +244,7 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 			case phonesync.StageDiscovered:
 				reply(fmt.Sprintf("🔎 Found %d conversations on the phone. Downloading their history…", p.Conversations))
 			case phonesync.StageReceiving:
-				if first || time.Since(lastReceivingNotice) > 2*time.Minute {
+				if newStage || time.Since(lastReceivingNotice) > 2*time.Minute {
 					lastReceivingNotice = time.Now()
 					text := fmt.Sprintf("📥 Received %d messages so far…", p.Messages)
 					if recovery {
@@ -311,10 +326,13 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 		if n := len(result.Warnings); n > 0 {
 			msg += fmt.Sprintf(" %d transfer warnings. Some history may be missing. Run `sync-phone report` to check stored history.", n)
 		}
+		if first {
+			msg = fmt.Sprintf("📥 Your phone sent %d messages from %d chats. You can close Zalo on the phone. The import into Beeper runs by itself, and I'll tell you when it's done.", result.Messages, receivedChats)
+		}
 		reply(msg)
 		log.Info().Int("messages", result.Messages).Int("chats", receivedChats).Int("dropped", result.Dropped).Int("warnings", len(result.Warnings)).Msg("Phone sync finished")
 	case errors.Is(err, context.Canceled):
-		reply("Phone sync cancelled.")
+		fail("Phone sync cancelled.")
 	default:
 		log.Warn().Err(err).Int("messages", resultMessages(result)).Msg("Phone sync failed")
 		text := "⚠️ Phone sync stopped: " + userFacingSyncError(err)
@@ -325,8 +343,9 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 			text += phoneDropSummary(result.Drops)
 		}
 		text += " Send `sync-phone` to try again."
-		reply(text)
+		fail(text)
 	}
+	return err
 }
 
 func (c *ZaloClient) includeStoredThreads(ctx context.Context, touched map[string]phoneSyncThread) error {

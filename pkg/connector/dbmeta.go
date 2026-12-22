@@ -37,6 +37,9 @@ type UserLoginMetadata struct {
 	// SyncIdentity is the base64 Curve25519 private key the phone history
 	// sync identifies this bridge with. It must stay stable across syncs.
 	SyncIdentity string `json:"sync_identity,omitempty"`
+	// FirstSync is the unfinished stage of the sync that sign-in started, so
+	// a restart can continue it. Empty means there is nothing to continue.
+	FirstSync string `json:"first_sync,omitempty"`
 }
 
 var _ database.MetaMerger = (*UserLoginMetadata)(nil)

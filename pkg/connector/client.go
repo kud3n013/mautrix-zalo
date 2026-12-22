@@ -283,6 +283,7 @@ func (c *ZaloClient) Connect(ctx context.Context) {
 			c.login.QueueRemoteEvent(evt)
 		}
 		c.startPoller()
+		c.resumeFirstSync(ctx)
 	}
 	if state.StateEvent != status.StateConnected && state.Message != "" {
 		message := state.Message

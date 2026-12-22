@@ -29,7 +29,9 @@ Media sends are experimental. The connector limits files to 100 MiB and only sup
 
 ## Import and check history
 
-Start in one existing Zalo room. Keep the primary phone online and approve each Sync V2 request in Zalo.
+Signing in starts the full history sync. Approve it in Zalo on the phone and keep Zalo open until the bridge bot says the phone is finished. The import then runs by itself, continues after a restart, and ends with one message saying it is done. The commands below are only for repeating or repairing a sync.
+
+To try a single chat first, start in one existing Zalo room. Keep the primary phone online and approve each Sync V2 request in Zalo.
 
 - `!zalo sync-phone here` requests all available messages for that room after discovering the phone's conversation index.
 - `!zalo sync-phone recover` in the bridge bot DM with one login requests all available history again. It reports skipped records by reason and queues only chats with newly stored messages. These can include recent activity. Deleted and recalled content stays excluded. Records without an ID, timestamp or verified sender cannot be restored unless the phone supplies the missing data.

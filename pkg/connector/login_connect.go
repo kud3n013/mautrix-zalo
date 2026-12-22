@@ -26,6 +26,7 @@ func startLoginPhoneSync(main *ZaloConnector, client any) {
 	if !ok || zc == nil || main == nil || !main.Config.SyncPhoneOnLogin() || zc.login == nil {
 		return
 	}
+	zc.setFirstSync(zc.login.Log.WithContext(zc.login.Bridge.BackgroundCtx), firstSyncTransfer)
 	if err := zc.StartPhoneSync("login", nil); err != nil {
 		zc.login.Log.Warn().Err(err).Msg("Failed to start phone history sync after login")
 	}

@@ -83,12 +83,14 @@ func (c *ZaloClient) callSkipReason(sig zalolib.CallSignal, now time.Time) strin
 
 // ringingCalls reads one frame of controls and returns the calls to alert.
 // It runs in the socket's read loop, so it must not block.
-func (c *ZaloClient) ringingCalls(controls []any, mediaUID string, now time.Time) (ringing []zalolib.CallSignal) {
+func (c *ZaloClient) ringingCalls(cmd uint16, controls []any, mediaUID string, now time.Time) (ringing []zalolib.CallSignal) {
 	var signals []zalolib.CallSignal
+	var raw []map[string]any
 	for _, item := range controls {
 		ctrl, _ := item.(map[string]any)
 		if sig, ok := zalolib.ParseCallSignal(ctrl, string(c.remoteUserID), mediaUID); ok {
 			signals = append(signals, sig)
+			raw = append(raw, ctrl)
 		}
 	}
 	// A replayed page can hold both the ring and the end of a call.
@@ -97,18 +99,15 @@ func (c *ZaloClient) ringingCalls(controls []any, mediaUID string, now time.Time
 			c.calls.end(sig, now)
 		}
 	}
-	for _, sig := range signals {
-		// Never log names, relay addresses or session keys.
-		log := c.login.Log.Info().Str("act", sig.Act[:min(len(sig.Act), 40)]).Str("call_id", sig.CallID).
+	for i, sig := range signals {
+		log := c.login.Log.Debug().Uint16("cmd", cmd).Bool("group", sig.Group).Str("call_id", sig.CallID).
 			Bool("has_details", sig.HasDetails)
-		if sig.Status != "" {
-			log.Str("status", sig.Status[:min(len(sig.Status), 40)])
-		}
+		addCallShape(log, raw[i])
 		if sig.TimestampMillis != 0 {
 			log.Dur("age", now.Sub(time.UnixMilli(sig.TimestampMillis)))
 		}
 		if sig.Stage == zalolib.CallRinging {
-			log.Str("call_type", sig.CallType)
+			log.Str("call_type", sig.CallType).Bool("own", sig.Own)
 			if reason := c.callSkipReason(sig, now); reason != "" {
 				log.Str("no_alert", reason)
 			} else {
@@ -135,7 +134,7 @@ func (c *ZaloClient) alertCall(ctx context.Context, sig zalolib.CallSignal) {
 			log.Err(err).Msg("Failed to look up the chat of a group call")
 			return
 		} else if portal == nil || portal.MXID == "" {
-			log.Info().Msg("No call notification: the group is not bridged yet")
+			log.Debug().Msg("No call notification: the group is not bridged yet")
 			return
 		}
 	} else {
@@ -180,7 +179,7 @@ func (c *ZaloClient) callEvent(sig zalolib.CallSignal) (*simplevent.Message[zalo
 		ConvertMessageFunc: func(_ context.Context, _ *bridgev2.Portal, _ bridgev2.MatrixAPI, sig zalolib.CallSignal) (*bridgev2.ConvertedMessage, error) {
 			// The chat may have been busy, for example with an import.
 			if reason := c.callSkipReason(sig, time.Now()); reason != "" {
-				c.login.Log.Info().Str("call_id", sig.CallID).Str("no_alert", reason).Msg("Dropped call notification")
+				c.login.Log.Debug().Str("call_id", sig.CallID).Str("no_alert", reason).Msg("Dropped call notification")
 				return nil, bridgev2.ErrIgnoringRemoteEvent
 			}
 			return &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{{

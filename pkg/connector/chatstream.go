@@ -26,14 +26,16 @@ func (c *ZaloClient) newSocketRunner(session phoneSyncSession, params phoneSyncP
 		"User-Agent": zaloUserAgent,
 	}
 	query := "zpw_ver=" + transport.ZPWVer + "&zpw_type=" + transport.ZPWType
+	trace := make(frameTrace)
 	runner.Socket = phonesync.NewSocket(dial, params.WS, query, headers, log.With().Str("component", "zalo_ws").Logger(), func(evt phonesync.Event) {
 		runner.HandleEvent(evt)
+		data, _ := evt.Payload["data"].(map[string]any)
+		items, _ := data["controls"].([]any)
+		trace.log(&log, evt, items)
 		if zalolib.RouteEvent(evt.Cmd) != zalolib.EventControl {
 			return
 		}
-		data, _ := evt.Payload["data"].(map[string]any)
-		items, _ := data["controls"].([]any)
-		for _, sig := range c.ringingCalls(items, callMediaUID(params.Sek), time.Now()) {
+		for _, sig := range c.ringingCalls(evt.Cmd, items, callMediaUID(params.Sek), time.Now()) {
 			go c.alertCall(c.login.Log.WithContext(context.Background()), sig)
 		}
 		if receiver, ok := session.(interface{ recordMediaControl(map[string]any) }); ok {

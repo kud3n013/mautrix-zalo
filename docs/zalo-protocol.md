@@ -125,7 +125,7 @@ The bridge alerts when the ring is at most 60 seconds old, which is the web clie
 
 **Nothing is sent back.** Clients that can take calls report "ringing" (407, or 12439 for a group). `ctdozlite` stopped doing that because it kept the user's phone from joining the call. The bridge has no `/api/voicecall` request. Its socket writes pings, queue pulls and phone sync only, and a test checks that a call does not change them. It pulls the separate call queue (604) only if the server lists it.
 
-Every call signal is logged as `Zalo call signal` with its `act`, status, age and, if a ring gets no alert, the reason. Names and relay details are not logged.
+Because no real call has been seen, the debug log records shapes. `Zalo call signal` has the command, `act`, call ID, status and type codes, age, key names and, if a ring gets no alert, the reason. `First Zalo control of this kind` and `First Zalo frame of this kind without controls` appear once for anything else, in case a call arrives in another form. `Zalo control socket authenticated` lists the queues that the server offers. Names, user IDs, tokens, relay addresses and message content are not logged.
 
 The log entry arrives later as `chat.recommended` with `params` `{reason, isCaller, calltype, duration}`. It carries no call ID that is known, so it is not linked to the alert. A `recommened.misscall` was declined by this account if `isCaller` is 0 and `reason` is 3.
 

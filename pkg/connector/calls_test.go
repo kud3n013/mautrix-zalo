@@ -58,7 +58,7 @@ func with(data map[string]any, key string, value any) map[string]any {
 // signal handles one socket frame of controls.
 func (b *recallBridge) signal(controls ...any) {
 	b.t.Helper()
-	for _, sig := range b.ringingCalls(controls, testMediaUID, time.Now()) {
+	for _, sig := range b.ringingCalls(601, controls, testMediaUID, time.Now()) {
 		b.alertCall(b.t.Context(), sig)
 	}
 }
@@ -216,7 +216,7 @@ func TestFinishedCallDoesNotAlert(t *testing.T) {
 // A chat can be busy with an import between the signal and the message.
 func TestCallAlertIsCheckedAgainWhenSent(t *testing.T) {
 	b := newRecallBridge(t)
-	ringing := b.ringingCalls([]any{voip("request", directRing(7001, 0, 0))}, testMediaUID, time.Now())
+	ringing := b.ringingCalls(601, []any{voip("request", directRing(7001, 0, 0))}, testMediaUID, time.Now())
 	if len(ringing) != 1 {
 		t.Fatalf("ringing = %+v", ringing)
 	}
@@ -224,7 +224,7 @@ func TestCallAlertIsCheckedAgainWhenSent(t *testing.T) {
 	b.alertCall(t.Context(), ringing[0])
 	b.wantAlerts()
 
-	ringing = b.ringingCalls([]any{voip("request", directRing(7002, 0, 0))}, testMediaUID, time.Now())
+	ringing = b.ringingCalls(601, []any{voip("request", directRing(7002, 0, 0))}, testMediaUID, time.Now())
 	ringing[0].TimestampMillis -= 2 * callAlertMaxAge.Milliseconds()
 	b.alertCall(t.Context(), ringing[0])
 	b.wantAlerts()

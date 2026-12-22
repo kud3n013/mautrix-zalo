@@ -59,10 +59,25 @@ type GroupRoster struct {
 	// Total is how many members Zalo says there are, or zero if unknown.
 	Total int
 	// Hidden is set if the group keeps its member list from ordinary members.
-	Hidden  bool
-	Version string
+	Hidden bool
+	// Type and SubType are Zalo's codes for the kind of group.
+	Type, SubType string
+	Version       string
 	// At is when the list was requested.
 	At time.Time
+}
+
+// state sorts the list for the log.
+func (r GroupRoster) state(self string) string {
+	switch {
+	case len(r.IDs) == 0:
+		return "missing"
+	case r.complete(self):
+		return "complete"
+	case r.Hidden:
+		return "hidden"
+	}
+	return "short"
 }
 
 // complete reports whether everybody is listed. Only a complete list can show

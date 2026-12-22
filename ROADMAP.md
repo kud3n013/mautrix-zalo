@@ -1,0 +1,52 @@
+# Roadmap
+
+What the bridge still needs, in priority order. The [README](README.md) describes what works today.
+
+An item is done when it passes the checks in the [development guide](docs/development.md) and has been confirmed in both Zalo and Beeper. Update its status here in the same commit.
+
+**Evidence** says how much is known about the Zalo side:
+
+- **Known:** Zalo's web client or another working client implements it, or the bridge already handles the data. It still needs a live check.
+- **Partial:** the endpoint or message type is known, but not the full request or response.
+
+## 1. Reliability
+
+- [ ] Measure lost and duplicate messages in both directions across a disconnect and restart, including repeated text, matching timestamps and interrupted uploads.
+- [ ] Take inventory of old attachments that arrived as notices. Separate expired links from failures that can be retried, then repair the recoverable ones.
+- [ ] Check imported history in Beeper on mobile.
+- [ ] Confirm incoming group photos, files and voice notes.
+
+## 2. Everyday messaging
+
+| Status | Feature | Direction | Evidence | Notes |
+| --- | --- | --- | --- | --- |
+| Open | Reactions | Beeper to Zalo | Known | Incoming reactions and removals are already implemented. Zalo PC's default set has six reactions, so other emoji must be mapped or rejected. |
+| Open | Quoted replies | Both | Known | Quotes are not shown as Matrix replies yet. |
+| Open | Recalled messages | Zalo to Beeper | Known | Remove the message in Beeper. |
+| Open | Recall own message | Beeper to Zalo | Known | Find out Zalo's time limit and report a refusal clearly. |
+| Open | Mentions | Both | Partial | Group chats only. |
+| Open | Read receipts | Beeper to Zalo | Known | The handler exists but the session returns "not implemented". Others can see when you read a message, so make it optional. |
+| Open | Typing | Beeper to Zalo, then incoming | Known | Lowest priority in this group. |
+
+## 3. Polls
+
+Polls belong to group chats. Synced history shows them as text.
+
+- [ ] Show a poll's options and results in Beeper. Evidence: known.
+- [ ] Vote from Beeper. Evidence: known.
+- [ ] Create a poll from Beeper. Evidence: known. The request comes from Zalo's own web client.
+
+## 4. Later
+
+- [ ] Complete group member lists.
+- [ ] Captions on videos and files. Only photos support them now.
+- [ ] Location messages.
+- [ ] Start a new chat from Beeper.
+- [ ] More than one Zalo login.
+
+## Not planned
+
+- **Calls.** The bridge shows a call notice and does not carry audio or video.
+- **End-to-end encrypted Zalo chats.**
+- **Editing and threads.** No Zalo equivalent has been identified. Beeper is told they are unavailable.
+- **Stickers in Beeper's own picker.** Beeper controls the picker.

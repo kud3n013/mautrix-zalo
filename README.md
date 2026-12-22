@@ -51,6 +51,8 @@ License: Apache-2.0 (`LICENSE`).
 
 ## Limitations
 
+Planned work is in the [roadmap](ROADMAP.md).
+
 - One Beeper user and one Zalo login. Relay is off. Permissions name that one user and nobody else.
 - The Beeper chat-networks screen has no Zalo row. There are no spaces and no "start chat" entry. Setup is a DM to `@sh-zalobot:beeper.local`. Open a portal with the bot's `pm` command.
 - `bridgeType` stored by `bbctl config` is `bridgev2`, not `zalo`. A missing Zalo icon is not a failed registration.

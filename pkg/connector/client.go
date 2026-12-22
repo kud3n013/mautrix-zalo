@@ -59,6 +59,7 @@ type ZaloClient struct {
 	baselineReady bool
 	phoneSync     phoneSyncState
 	sentReactions sentReactionSet
+	pollCreating  sync.Map // Chats where a poll from Beeper is being created.
 	avatarMu      sync.Mutex
 	avatarFailed  map[string]time.Time
 

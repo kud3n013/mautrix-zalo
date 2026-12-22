@@ -40,6 +40,7 @@ type ServiceMap struct {
 	Label        []string `json:"label,omitempty"`
 	VoiceCall    []string `json:"voice_call,omitempty"`
 	CloudMessage []string `json:"group_cloud_message,omitempty"`
+	GroupPoll    []string `json:"group_poll,omitempty"`
 	ZWID         []string `json:"zwid,omitempty"`
 	SyncAction   []string `json:"sync_action,omitempty"`
 	Reaction     []string `json:"reaction,omitempty"`
@@ -98,7 +99,7 @@ func (m ServiceMap) Validate() error {
 		urls []string
 		ws   bool
 	}{
-		{"file", m.File, false}, {"sticker", m.Sticker, false}, {"label", m.Label, false}, {"voice_call", m.VoiceCall, false}, {"group_cloud_message", m.CloudMessage, false}, {"zwid", m.ZWID, false}, {"sync_action", m.SyncAction, false}, {"reaction", m.Reaction, false}, {"auth", m.Auth, false}, {"wpa_chat", m.WPAChat, false}, {"ws", m.WS, true},
+		{"file", m.File, false}, {"sticker", m.Sticker, false}, {"label", m.Label, false}, {"voice_call", m.VoiceCall, false}, {"group_cloud_message", m.CloudMessage, false}, {"group_poll", m.GroupPoll, false}, {"zwid", m.ZWID, false}, {"sync_action", m.SyncAction, false}, {"reaction", m.Reaction, false}, {"auth", m.Auth, false}, {"wpa_chat", m.WPAChat, false}, {"ws", m.WS, true},
 		{"lp_chat", m.LPChat, false},
 	}
 	for _, slot := range optional {
@@ -185,6 +186,7 @@ func (m ServiceMap) clone() ServiceMap {
 	out.Label = cloneStrings(m.Label)
 	out.VoiceCall = cloneStrings(m.VoiceCall)
 	out.CloudMessage = cloneStrings(m.CloudMessage)
+	out.GroupPoll = cloneStrings(m.GroupPoll)
 	out.ZWID = cloneStrings(m.ZWID)
 	out.SyncAction = cloneStrings(m.SyncAction)
 	out.Reaction = cloneStrings(m.Reaction)

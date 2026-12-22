@@ -39,6 +39,7 @@ func (c *ZaloClient) newSocketRunner(session phoneSyncSession, params phoneSyncP
 			go c.postCall(c.login.Log.WithContext(context.Background()), sig)
 		}
 		c.groupMemberSignals(evt.Cmd, items, time.Now())
+		c.pollControls(items)
 		if receiver, ok := session.(interface{ recordMediaControl(map[string]any) }); ok {
 			for _, item := range items {
 				if ctrl, ok := item.(map[string]any); ok {

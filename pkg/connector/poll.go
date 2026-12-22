@@ -249,6 +249,10 @@ func (c *ZaloClient) collectLiveEvents(ctx context.Context, batch zalolib.LastMs
 		if !c.markSeen("m\x00"+msg.ConversationID+"\x00"+msg.ID()) || baseline {
 			continue
 		}
+		if msg.Poll != nil && !msg.Poll.NamesSender() {
+			// Without the store there is no poll to update, only text lines.
+			continue
+		}
 		var (
 			events []bridgev2.RemoteEvent
 			err    error
@@ -324,9 +328,12 @@ func (c *ZaloClient) liveMessageEvent(msg zalolib.LiveMessage) (bridgev2.RemoteE
 	if err != nil {
 		return nil, err
 	}
-	sender, err := c.liveSender(liveSenderUID(msg))
-	if err != nil {
-		return nil, err
+	var sender bridgev2.EventSender
+	// Activity in a poll names nobody, so it comes from the bridge bot.
+	if msg.Poll == nil || msg.Poll.NamesSender() {
+		if sender, err = c.liveSender(liveSenderUID(msg)); err != nil {
+			return nil, err
+		}
 	}
 	messageID, err := MakeMessageID(portalKey.ID, msg.ID())
 	if err != nil {

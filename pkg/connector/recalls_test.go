@@ -39,6 +39,8 @@ type recallSend struct {
 	redacts id.EventID
 	body    string
 	content *event.MessageEventContent
+	kind    event.Type
+	raw     map[string]any
 	// unmarked asks the client not to show that a message was deleted.
 	unmarked bool
 }
@@ -70,16 +72,17 @@ func (m *recallMatrix) NewUserIntent(_ context.Context, u id.UserID, _ string) (
 func (m *recallMatrix) SendMessageStatus(context.Context, *bridgev2.MessageStatus, *bridgev2.MessageStatusEventInfo) {
 }
 
-func (i recallIntent) GetMXID() id.UserID   { return i.mxid }
-func (i recallIntent) IsDoublePuppet() bool { return i.mxid == "@u:test" }
+func (i recallIntent) GetMXID() id.UserID                           { return i.mxid }
+func (i recallIntent) IsDoublePuppet() bool                         { return i.mxid == "@u:test" }
+func (i recallIntent) SetDisplayName(context.Context, string) error { return nil }
 func (i recallIntent) EnsureJoined(context.Context, id.RoomID, ...bridgev2.EnsureJoinedParams) error {
 	return nil
 }
-func (i recallIntent) SendMessage(_ context.Context, _ id.RoomID, _ event.Type, content *event.Content, _ *bridgev2.MatrixSendExtra) (*mautrix.RespSendEvent, error) {
+func (i recallIntent) SendMessage(_ context.Context, _ id.RoomID, kind event.Type, content *event.Content, _ *bridgev2.MatrixSendExtra) (*mautrix.RespSendEvent, error) {
 	if i.m.fail != nil {
 		return nil, i.m.fail
 	}
-	sent := recallSend{as: i.mxid}
+	sent := recallSend{as: i.mxid, kind: kind, raw: content.Raw}
 	switch c := content.Parsed.(type) {
 	case *event.RedactionEventContent:
 		sent.redacts, sent.unmarked = c.Redacts, c.DontRenderPlaceholder

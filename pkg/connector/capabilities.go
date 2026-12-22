@@ -18,7 +18,7 @@ func (z *ZaloConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (z *ZaloConnector) GetBridgeInfoVersion() (info, capabilities int) {
-	return 2, 6
+	return 2, 7
 }
 
 // Mark these paths partial: unknown stickers become photos and fresh
@@ -31,7 +31,7 @@ func mediaFeatures(mime string, caption event.CapabilitySupportLevel) *event.Fil
 }
 
 var roomCaps = &event.RoomFeatures{
-	ID: "fi.mau.zalo.capabilities.mentions.v7",
+	ID: "fi.mau.zalo.capabilities.polls.v8",
 	File: event.FileFeatureMap{
 		event.MsgImage:      mediaFeatures("image/*", event.CapLevelPartialSupport),
 		event.CapMsgSticker: mediaFeatures("image/*", event.CapLevelRejected),
@@ -53,8 +53,8 @@ var roomCaps = &event.RoomFeatures{
 	TypingNotifications: false,
 }
 
-// Mentions exist only in groups. Beeper sends user links only when they are
-// fully supported.
+// Mentions and polls exist only in groups. Beeper sends user links only when
+// they are fully supported.
 var groupCaps = func() *event.RoomFeatures {
 	caps := *roomCaps
 	caps.ID += "+group"
@@ -62,6 +62,16 @@ var groupCaps = func() *event.RoomFeatures {
 		event.FmtUserLink:      event.CapLevelFullySupported,
 		event.FmtAtRoomMention: event.CapLevelFullySupported,
 	}
+	// Beeper asks the bridge for the results, because Zalo's anonymous and
+	// hidden votes can't be sent as events. bridgev2 doesn't pass on the end of
+	// a poll, so closing one from Beeper is not possible.
+	caps.Poll = event.CapLevelPartialSupport
+	caps.PollResultsAPI = true
+	caps.PollEnd = event.CapLevelRejected
+	caps.PollHiddenVotes = event.CapLevelRejected
+	caps.PollDuplicateOptions = event.CapLevelRejected
+	caps.PollMaxOptions = zalolib.PollMaxOptions
+	caps.PollOptionMaxLength = zalolib.PollOptionLength
 	return &caps
 }()
 

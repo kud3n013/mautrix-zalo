@@ -33,11 +33,14 @@ An item is done when it passes the checks in the [development guide](docs/develo
 
 ## 3. Polls
 
-Polls belong to group chats. Synced history shows them as text.
+Polls belong to group chats. Synced history shows them as text. All three parts are built from the code of Zalo's web client and `ctdozlite`, and checked only against a simulated server. Use a small test group for the live checks.
 
-- [ ] Show a poll's options and results in Beeper. Evidence: known.
-- [ ] Vote from Beeper. Evidence: known.
-- [ ] Create a poll from Beeper. Evidence: known. The request comes from Zalo's own web client.
+| Status | Feature | Direction | Evidence | Notes |
+| --- | --- | --- | --- | --- |
+| Needs live check | Show polls and results | Zalo to Beeper | Known | Two real poll events have the expected form. Beeper reads the results through its poll results API, which no self-hosted Zalo room has used yet. Still to confirm: that Beeper asks for the results, on desktop and on mobile, and that an added option and a closed poll show up. |
+| Needs live check | Vote | Beeper to Zalo | Known | Voting, changing a vote and withdrawing it. The bridge reads the poll again to check each vote. `ctdozlite` has voted and changed a vote in a real group. Withdrawing with an empty list comes from the web client's code. |
+| Needs live check | Create a poll | Beeper to Zalo | Known | The request comes from the web client. Still to confirm: that the poll appears once in Beeper and that voting in it works there. |
+| Open | Close a poll, add an option | Beeper to Zalo | Known | The Zalo requests are known. The bridge framework does not pass on the end of a poll, and Beeper has no way to add an option. |
 
 ## 4. Later
 

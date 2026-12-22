@@ -79,6 +79,8 @@ type MessageMetadata struct {
 	// Preview is what Zalo shows when a reply quotes this message. Messages
 	// from the phone history are looked up there instead.
 	Preview string `json:"preview,omitempty"`
+	// PollCard identifies the version of a poll that Beeper shows.
+	PollCard string `json:"poll_card,omitempty"`
 }
 
 func statusRemoteProfile(account RemoteAccount) status.RemoteProfile {

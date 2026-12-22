@@ -463,6 +463,7 @@ const (
 	LiveKindCall          LiveKind = "call"
 	LiveKindSticker       LiveKind = "sticker"
 	LiveKindRecall        LiveKind = "recall"
+	LiveKindPoll          LiveKind = "poll"
 	LiveKindUnsupported   LiveKind = "unsupported"
 )
 
@@ -666,6 +667,8 @@ type LiveMessage struct {
 	Mentions []Mention `json:",omitempty"`
 	// Recall is nil for a recall item that names no single message to remove.
 	Recall *LiveRecall `json:",omitempty"`
+	// Poll is set for LiveKindPoll. The sender is empty unless NamesSender.
+	Poll *LivePoll `json:",omitempty"`
 	// Unsupported is set when the payload was recognized but cannot be
 	// rendered (unknown wire type, media without a URL, invalid reaction,
 	// sticker without ids).
@@ -940,6 +943,9 @@ func classifyLiveContent(msg *LiveMessage, raw json.RawMessage) {
 		return
 	case WireTypeUndo, WireTypeDelete:
 		msg.Kind = LiveKindRecall
+		return
+	case WireTypePoll:
+		classifyLivePoll(msg, contentObject(raw))
 		return
 	case WireTypeWebContent:
 		obj := contentObject(raw)

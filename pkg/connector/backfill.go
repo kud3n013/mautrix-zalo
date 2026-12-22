@@ -674,6 +674,8 @@ func convertLivePart(ctx context.Context, up mediaUploader, roomID id.RoomID, ms
 		return noticePart(callNoticeText(msg.Notice))
 	case zalolib.LiveKindSticker:
 		return convertLiveSticker(ctx, up, roomID, msg, fetch)
+	case zalolib.LiveKindPoll:
+		return noticePart(pollText(msg.Poll))
 	}
 	if msg.Kind.IsMedia() {
 		return convertLiveMedia(ctx, up, roomID, msg, fetch)

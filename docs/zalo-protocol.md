@@ -149,6 +149,52 @@ From Beeper, a bridge receives only an ordinary redaction. The Matrix event has 
 
 Both kinds of item get the ID `recall:<msgId>` in `zalo_inbox`. The same transaction records the target in `zalo_recall` and deletes its `zalo_phone_history` row. `only_me` marks a deletion for this account, which never counts as a recall. Later copies from the socket, the snapshot or the phone are checked against `zalo_recall` and skipped. A recall whose target is not in Beeper waits up to 30 minutes, in case a copy is already on its way, and then ends. Sync V2 recall records (types 36 and 33) are still skipped, because their target fields are not known.
 
+## Polls
+
+Polls exist only in groups. This section follows the web client's code and `ctdozlite`. The live log has two real poll messages. The bridge has not sent a poll request yet.
+
+### Events
+
+A poll event is a group message with `msgType` `group.poll` and `content` `{action, href, thumb, title, description, params}`. `params` is an object or a JSON string with `pollId` and `question`, and also `msg`, `dName`, `uid`, `isAnonymous`, `pollVer` and `highLights`. `action` is `create`, `vote`, `update` (options were added), `share` or `close`. An event has no options or totals, so every client reads the poll itself.
+
+`uidFrom` of a `vote` is the voter, also when the poll is anonymous. The parser therefore drops the person from every event except `create`, `share` and `close`, before anything is stored or logged.
+
+The web client handles a control with `act_type` `poll` like the message. It has the group in `idTo` and the event in `content.content`. The bridge has not seen a real one, so a control only refreshes a poll that Beeper already shows.
+
+### Requests
+
+All requests use the `group_poll` host from the service map, or the group host if it is missing, with encrypted `params`.
+
+| Request | Payload | Command |
+| --- | --- | --- |
+| `GET /api/poll/detail` | `poll_id`, `imei` | 12081 |
+| `GET /api/poll/vote` | `poll_id`, `option_ids`, `imei` | 12084 |
+| `POST /api/poll/create` | `group_id`, `question`, `options`, `expired_time`, `pinAct`, `allow_multi_choices`, `allow_add_new_option`, `is_hide_vote_preview`, `is_anonymous`, `poll_type`, `src`, `imei` | 12080 |
+
+- `poll_id` and `option_ids` are numbers that can be larger than 2^53. `group_id` is a string without the `g`.
+- `option_ids` is the whole new selection. An empty list withdraws the vote.
+- `options` is a list of strings. `expired_time` 0 means no deadline. `src` 1 is the poll button next to the message box. The bridge sends the web client's defaults for the rest, except `allow_add_new_option`, which is false because Beeper does not offer it.
+- The create reply has `poll_id`, but no message ID is known. Error 166 means that the poll is closed or locked, and 161 on `create` means an invalid group.
+- The limits are the web client's defaults: 2 to 30 options, 120 characters each, and 200 for the question. The server can send others, which the bridge does not read.
+
+The detail has `question`, `creator`, `group_id`, `options[]` with `option_id`, `content`, `votes`, `voted` and `voters`, the `allow_*` and `is_*` settings, `joined`, `closed`, `expired_time` in milliseconds and `num_vote`. `is_hide_vote_preview` hides the results until `joined`, and the web client does not let such a vote be changed.
+
+The web client also has `option/add` (12083), `share` (12085) and `end` (12089). The bridge does not use them.
+
+### In Beeper
+
+A poll is an `org.matrix.msc3381.poll.start` event. The results come from the poll results API instead of response events: votes can be anonymous or hidden, which events can't express, and one detail request has the exact totals. A poll with hidden results is `undisclosed`, and an edit makes it `disclosed` after this account votes. An added option is an edit too. When the poll is over, a `poll.end` event follows from the poll's creator.
+
+An answer ID is `zalo-<option_id>`. Beeper chooses the IDs for a poll that it creates, so `zalo_poll` stores them with the `option_id` that has the same text. Options can be added or reordered without changing what an answer means.
+
+A vote is sent once. The bridge reads the poll before it, to reject a closed poll or an old option, and after it, because `error_code: 0` does not prove that the vote counts.
+
+A new poll is recorded in `zalo_poll_send` as `uncertain` before the request, which is made once. A refusal or a failed connection removes the row. After a lost reply the row stays, and the same Matrix event never sends again. The `create` event that comes back is matched by `poll_id`. If the reply was lost, it is matched only if exactly one attempt in the group within 5 minutes has the same question, options and type. The poll's message ID in Beeper is `<chat>/poll:<poll_id>`, and `zalo_message_alias` points Zalo's message ID to it.
+
+If the poll can't be read for 2 minutes, a text line replaces it. A later event tries again.
+
+Phone history keeps polls as text. A poll that Beeper already shows is not imported again, because both use the same message ID. If a poll first appeared because of a later event, its original message can still be imported as a text line. A vote can also be imported as a line that names the voter, which the live path avoids.
+
 ## Call signals
 
 The bridge announces an incoming call and does nothing else with it. No real call has been seen by the bridge yet. The fields below are the ones that Zalo's web client, `ctdozlite` and `zalo-for-linux` agree on, unless noted.

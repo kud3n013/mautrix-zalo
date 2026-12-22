@@ -1455,6 +1455,11 @@ func serviceMapFrom(data map[string]any) ServiceMap {
 	set(&result.Label, "label")
 	set(&result.VoiceCall, "voice_call")
 	set(&result.CloudMessage, "group_cloud_message")
+	// Don't let an unknown poll host invalidate the whole session.
+	set(&result.GroupPoll, "group_poll")
+	if validateServiceURLs(result.GroupPoll, false) != nil {
+		result.GroupPoll = nil
+	}
 	set(&result.ZWID, "zwid")
 	set(&result.SyncAction, "sync_action")
 	set(&result.Reaction, "reaction")

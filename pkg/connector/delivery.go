@@ -28,7 +28,7 @@ func newDeliveryStore(ctx context.Context, db *dbutil.Database) (*deliveryStore,
 		"CREATE TABLE IF NOT EXISTS zalo_resume (login_id TEXT PRIMARY KEY, checkpoint TEXT NOT NULL DEFAULT '', initialized BOOLEAN NOT NULL DEFAULT false)",
 		"CREATE TABLE IF NOT EXISTS zalo_inbox (login_id TEXT NOT NULL, chat TEXT NOT NULL, mid TEXT NOT NULL, ts BIGINT NOT NULL, payload TEXT NOT NULL, retry BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(login_id,chat,mid))",
 		"CREATE INDEX IF NOT EXISTS zalo_pending ON zalo_inbox(login_id,retry,ts) WHERE payload<>''",
-		outboxSchema, aliasSchema, recallSchema, historySchema,
+		outboxSchema, aliasSchema, recallSchema, historySchema, pollSchema, pollSendSchema,
 		"CREATE INDEX IF NOT EXISTS zalo_outbox_retry ON zalo_outbox(login_id,client_id) WHERE state IN ('queued','accepted')",
 	} {
 		if _, err := db.Exec(ctx, ddl); err != nil {
@@ -82,7 +82,9 @@ func (s *deliveryStore) save(ctx context.Context, login string, msgs []zalolib.L
 			baseline = !ready
 		}
 		for _, m := range msgs {
-			if !validOpaqueID(m.ConversationID) || !validOpaqueID(m.ID()) || (!m.FromSelf && !validOpaqueID(m.SenderUID)) {
+			// The parser removes the person behind a vote.
+			nameless := m.Poll != nil && !m.Poll.NamesSender()
+			if !validOpaqueID(m.ConversationID) || !validOpaqueID(m.ID()) || (!m.FromSelf && !nameless && !validOpaqueID(m.SenderUID)) {
 				return ErrInvalidID
 			}
 			if m.Kind != zalolib.LiveKindReaction && m.Kind != zalolib.LiveKindRecall {
@@ -278,6 +280,11 @@ func (c *ZaloClient) dispatchLive(ctx context.Context, m zalolib.LiveMessage) er
 	}
 	if m.Kind == zalolib.LiveKindRecall {
 		return c.dispatchRecall(ctx, m)
+	}
+	if m.Poll != nil {
+		if handled, err := c.dispatchPoll(ctx, m); handled || err != nil {
+			return err
+		}
 	}
 	evt, err := c.liveMessageEvent(m)
 	if err != nil {

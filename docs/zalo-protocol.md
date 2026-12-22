@@ -56,9 +56,37 @@ Text that quotes a message uses `/api/message/quote` (command 11771) on the chat
 
 An incoming item carries `quote` with `globalMsgId`, `cliMsgId` and `msg`. Sync V2 has the same data in the message metadata.
 
+## Group members
+
+`getmg-v2` lists a group's members in `memVerList` as `<uid>_<version>` strings, with `creatorId`, `adminIds`, `totalMember` and `setting` beside it. The web client and ctdozlite both read it this way. The bridge has no limit on the size of a group. WhatsApp's bridge, whose groups also reach about 1,000 people, has no limit by default either. Members are added 10 at a time and unknown profiles are loaded 50 at a time.
+
+**Signals.** A change arrives as an item in the control queue, in the same list as the call signals, with `content.act_type: "group"`. This comes from the web client's code. The bridge has not seen a real one yet.
+
+| `content.act` | Meaning |
+| --- | --- |
+| `join` | The people in `updateMembers` joined or were added |
+| `leave`, `remove_member` | They left or were removed |
+| `block_member` | They were blocked. The web client changes the member list only when `remove_member` arrives, so the bridge only checks the group |
+
+`content.data` is an object or a JSON string with `groupId` (or `group_id`), `updateMembers` as a list of `{id, dName, avatar, type}`, `sourceId` for the person who did it, `totalMembers`, `version` and `time` in milliseconds. The bridge applies a signal that is at most 5 minutes old. An older one can be a replay, so it only starts a check. So does one that names this account.
+
+**Check.** `getlg/v4` returns a version for every group. Each group signal carries the group's new version, and the web client loads only the groups whose version differs from its own. The bridge does the same every 15 minutes, which is one request if nothing has changed. The versions inside `memVerList` belong to the people's profiles and are not used.
+
+**Removal.** The bridge removes a person after a recent `leave` or `remove_member` that names them, or when a complete list does not have them. A list is complete only if all of these are true:
+
+- It has exactly `totalMember` entries.
+- This account is on it.
+- `setting.lockViewMember`, which hides members from ordinary members, is off.
+
+A signal wins over a list that was requested up to a minute after it, and an older list never replaces a newer one. This account is never removed.
+
+**Notices.** Zalo shows a line in the chat when someone joins, so Beeper shows one too if a recent signal names a single person. Departures are always silent: Zalo has a way to leave without telling the group, and no field is known that marks it.
+
+The log line "Updated Zalo group members" gives the counts. `skipped` are people without a name, and `unlisted` is how many more members Zalo counts than it lists. "Zalo group member signal" has the act, age, counts and key names of each signal.
+
 ## Mentions
 
-Beeper can mention only people who are in the Matrix room. `getmg-v2` lists a group's members in `memVerList` as `<uid>_<version>` strings, with `creatorId` and `adminIds` beside it. Both the web client and ctdozlite read it this way. The bridge adds those members to the room in small batches, loads unknown profiles 50 at a time, and leaves out people whose name it cannot find. The log line "Added Zalo group members" gives the counts. Nothing yet confirms that the list is complete for large groups.
+Beeper can mention only people who are in the Matrix room, so the room follows the group's member list (see [Group members](#group-members)).
 
 Only group messages have mentions. This section follows the web client's code. No real one has been sent or received by the bridge yet.
 

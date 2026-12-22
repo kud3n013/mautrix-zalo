@@ -107,6 +107,7 @@ func (c *ZaloClient) startPoller() {
 	c.baselineReady = false
 	c.pollMu.Unlock()
 	go c.runMemberSync(ctx)
+	go c.runMemberCheck(ctx)
 	if c.connector != nil && c.connector.delivery != nil {
 		gate := &recoveryGate{wake: wake}
 		go c.runOutbox(ctx)

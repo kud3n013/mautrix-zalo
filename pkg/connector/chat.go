@@ -286,16 +286,19 @@ func (c *ZaloClient) userInfo(user RemoteUser) (*bridgev2.UserInfo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("zalo: user id: %w", err)
 	}
+	return &bridgev2.UserInfo{
+		Identifiers:  []string{string(userID)},
+		Name:         ptr.Ptr(c.displayname(user.DisplayName, string(userID))),
+		ExtraUpdates: c.ghostAvatarUpdate(user),
+	}, nil
+}
+
+func (c *ZaloClient) displayname(name, userID string) string {
 	cfg := Config{}
 	if c != nil && c.connector != nil {
 		cfg = c.connector.Config
 	}
-	name := cfg.FormatDisplayname(user.DisplayName, string(userID))
-	return &bridgev2.UserInfo{
-		Identifiers:  []string{string(userID)},
-		Name:         ptr.Ptr(name),
-		ExtraUpdates: c.ghostAvatarUpdate(user),
-	}, nil
+	return cfg.FormatDisplayname(name, userID)
 }
 
 // A phone import can add a sibling at the exact millisecond already bridged.

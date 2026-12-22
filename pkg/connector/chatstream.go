@@ -38,6 +38,7 @@ func (c *ZaloClient) newSocketRunner(session phoneSyncSession, params phoneSyncP
 		for _, sig := range c.callMessages(evt.Cmd, items, callMediaUID(params.Sek), time.Now()) {
 			go c.postCall(c.login.Log.WithContext(context.Background()), sig)
 		}
+		c.groupMemberSignals(evt.Cmd, items, time.Now())
 		if receiver, ok := session.(interface{ recordMediaControl(map[string]any) }); ok {
 			for _, item := range items {
 				if ctrl, ok := item.(map[string]any); ok {

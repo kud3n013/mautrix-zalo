@@ -5,6 +5,8 @@ package connector
 import (
 	"context"
 	"errors"
+	"slices"
+	"time"
 )
 
 // ErrNotImplemented is returned for an operation the current client does not
@@ -47,8 +49,27 @@ type RemoteChat struct {
 	Title   string
 	Kind    ChatKind
 	Members []RemoteUser
-	// MemberIDs lists the members of a group. Their profiles are not loaded.
-	MemberIDs []string
+	// Roster lists the members of a group. Their profiles are not loaded.
+	Roster GroupRoster
+}
+
+// GroupRoster is a group's member list as Zalo's directory gave it.
+type GroupRoster struct {
+	IDs []string // The owner and the admins come first.
+	// Total is how many members Zalo says there are, or zero if unknown.
+	Total int
+	// Hidden is set if the group keeps its member list from ordinary members.
+	Hidden  bool
+	Version string
+	// At is when the list was requested.
+	At time.Time
+}
+
+// complete reports whether everybody is listed. Only a complete list can show
+// that a person is no longer in the group. self must be on it, which also
+// rules out the list of a group that this account has left.
+func (r GroupRoster) complete(self string) bool {
+	return len(r.IDs) > 0 && len(r.IDs) == r.Total && !r.Hidden && self != "" && slices.Contains(r.IDs, self)
 }
 
 // RemoteMessage is one Zalo message. UnsupportedReason non-empty means the

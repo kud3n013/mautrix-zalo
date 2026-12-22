@@ -56,6 +56,23 @@ Text that quotes a message uses `/api/message/quote` (command 11771) on the chat
 
 An incoming item carries `quote` with `globalMsgId`, `cliMsgId` and `msg`. Sync V2 has the same data in the message metadata.
 
+## Mentions
+
+Only group messages have mentions. This section follows the web client's code. No real one has been sent or received by the bridge yet.
+
+A group text with mentions uses `/api/group/mention` (command 11198) on the group host, with `grid`, `message`, `clientId`, `mentionInfo`, `language` and `visibility`. It has no `imei`, unlike an ordinary group text. A quoting text stays on `/api/group/quote` and adds `mentionInfo`. That field is a JSON string holding a list of `{pos, len, uid, type}`:
+
+- `pos` and `len` count UTF-16 code units, as JavaScript does. The range includes the `@`.
+- `uid` is the user's real ID, with `type` 0. Everyone is `uid` "-1" with `type` 1, and the text in that range is `@All`.
+
+The web client offers `@All` to group owners and admins, and to members of small groups. What the server does with one from anybody else is unknown. As with replies, `error_code: 0` does not prove that the mention worked. Photo and file captions can also carry `mentionInfo`; the bridge does not send it.
+
+An incoming item carries the same list as `mentions`. When its content is an object, the offsets refer to `title`. The offsets come from the sender's client, so a range that is outside the text, splits an emoji or overlaps another range is ignored, and its text stays plain. Sync V2 has the same list in the message metadata, where user IDs can be global ones that must be resolved first.
+
+In Beeper, a mentioned user becomes a link to that user. `m.mentions` names the people, and this account for `@All`. The bridge does not send a room mention for `@All`: this account is the only real user in the room, and naming it does not depend on the room's power levels. For the other direction, groups let every member mention the room, because Beeper hides `@room` otherwise. Imported history has links and an empty `m.mentions`.
+
+The outbox stores the final text and its `mentionInfo` together, so a retry after a restart sends the same mention.
+
 ## Recalled and deleted messages
 
 Recall and delete are separate actions in Zalo. A recall (thu hồi) removes a message for everyone and leaves a visible mark. A delete normally hides it only for the person who deleted it, without a mark, and everyone else keeps it.
@@ -88,7 +105,7 @@ An incoming recall is an ordinary queue item with `msgType: "chat.undo"` and its
 
 `msgType: "chat.delete"` carries a list of `{uidFrom, uidTo, globalDelMsgId, clientDelMsgId, type, actionType, destId}`. The item's own `uidFrom` is the person who deleted, and the entry's `uidFrom` is the author. `type` 1 or 3 is one message, 2 or 4 a whole conversation. The web client treats `actionType` 1 as a deletion for everyone and any other value as one for this account only. It rewrites the first kind locally to `chat.delete.everyone`; nothing shows that the server sends that type.
 
-The bridge handles only single messages. It applies a deletion for this account only when the item comes from this account, so a message that someone else deleted for themselves stays. Cleared conversations change nothing in Beeper. No real `chat.delete` has been seen yet, so ignored ones are written to the debug log with their `type` and `actionType`.
+The bridge handles only single messages. It applies a deletion for this account only when the item comes from this account, so a message that someone else deleted for themselves stays. Cleared conversations change nothing in Beeper. One real `chat.delete` has arrived, in a group, for a message that the user deleted only for themselves, and the bridge applied it correctly. A deletion for everyone by an admin has not been seen yet, so ignored items are written to the debug log with their `type` and `actionType`.
 
 From Beeper, a bridge receives only an ordinary redaction. The Matrix event has no field for "only for me", and the bridge for X notes that Beeper handles that choice locally. The bridge therefore treats a redaction as a recall and does not advertise `delete_for_me`.
 

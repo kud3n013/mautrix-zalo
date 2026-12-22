@@ -35,11 +35,13 @@ func newDeliveryStore(ctx context.Context, db *dbutil.Database) (*deliveryStore,
 			return nil, fmt.Errorf("initialize delivery store: %w", err)
 		}
 	}
-	if exists, err := db.ColumnExists(ctx, "zalo_outbox", "quote"); err != nil {
-		return nil, fmt.Errorf("inspect outbox: %w", err)
-	} else if !exists {
-		if _, err = db.Exec(ctx, "ALTER TABLE zalo_outbox ADD COLUMN quote TEXT NOT NULL DEFAULT ''"); err != nil {
-			return nil, fmt.Errorf("add outbox quote: %w", err)
+	for _, column := range []string{"quote", "mentions"} {
+		if exists, err := db.ColumnExists(ctx, "zalo_outbox", column); err != nil {
+			return nil, fmt.Errorf("inspect outbox: %w", err)
+		} else if !exists {
+			if _, err = db.Exec(ctx, "ALTER TABLE zalo_outbox ADD COLUMN "+column+" TEXT NOT NULL DEFAULT ''"); err != nil {
+				return nil, fmt.Errorf("add outbox %s: %w", column, err)
+			}
 		}
 	}
 	var highest int64

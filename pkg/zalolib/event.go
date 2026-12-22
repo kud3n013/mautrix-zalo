@@ -658,6 +658,8 @@ type LiveMessage struct {
 	Reaction        *LiveReaction
 	Notice          *LiveNotice
 	Quote           *LiveQuote `json:",omitempty"`
+	// Mentions refer to Text, or to Media.Title for a caption.
+	Mentions []Mention `json:",omitempty"`
 	// Recall is nil for a recall item that names no single message to remove.
 	Recall *LiveRecall `json:",omitempty"`
 	// Unsupported is set when the payload was recognized but cannot be
@@ -878,6 +880,9 @@ func parseLiveItem(raw json.RawMessage, group bool, selfUID string) (LiveMessage
 	classifyLiveContent(&msg, item["content"])
 	if msg.Kind != LiveKindReaction && msg.Kind != LiveKindRecall {
 		msg.Quote = parseQuote(item["quote"])
+		if group {
+			msg.Mentions = parseMentions(item["mentions"])
+		}
 	}
 	return msg, true
 }

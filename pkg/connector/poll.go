@@ -376,12 +376,14 @@ func (c *ZaloClient) renderMessage(ctx context.Context, portal *bridgev2.Portal,
 	if inbox != nil && uploader != nil {
 		converted, err := inbox.convertQueuedMedia(ctx, c.loginID(), uploader, roomID, *msg, fetch)
 		if err == nil {
+			c.renderLiveMentions(*msg, converted)
 			c.linkLiveQuote(ctx, portal, *msg, converted)
 		}
 		return converted, err
 	}
 	part := convertLivePart(ctx, uploader, roomID, *msg, fetch)
 	converted := &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}}
+	c.renderLiveMentions(*msg, converted)
 	c.linkLiveQuote(ctx, portal, *msg, converted)
 	return converted, nil
 }

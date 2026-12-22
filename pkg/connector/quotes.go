@@ -52,16 +52,17 @@ func (q *outgoingQuote) apply(payload map[string]any, group bool) string {
 	return "/api/message/quote"
 }
 
-type quotedTextSender interface {
-	sendQuotedTextID(context.Context, string, string, string, *outgoingQuote) (RemoteMessage, error)
+type richTextSender interface {
+	sendRichTextID(context.Context, string, string, string, *outgoingQuote, []zalolib.Mention) (RemoteMessage, error)
 }
 
 func sendJobText(ctx context.Context, sender identifiedTextSender, j *outgoingJob) (RemoteMessage, error) {
-	if quoted, ok := sender.(quotedTextSender); ok && j.quote != "" {
-		var quote outgoingQuote
-		if json.Unmarshal([]byte(j.quote), &quote) == nil {
-			return quoted.sendQuotedTextID(ctx, j.chat, j.body, j.clientID, &quote)
+	if rich, ok := sender.(richTextSender); ok && (j.quote != "" || j.mentions != "") {
+		var quote *outgoingQuote
+		if j.quote != "" && json.Unmarshal([]byte(j.quote), &quote) != nil {
+			quote = nil
 		}
+		return rich.sendRichTextID(ctx, j.chat, j.body, j.clientID, quote, decodeMentions(j.mentions))
 	}
 	return sender.sendTextID(ctx, j.chat, j.body, j.clientID)
 }
@@ -250,8 +251,12 @@ func showQuoteText(converted *bridgev2.ConvertedMessage, quoted string) {
 		return
 	}
 	content := converted.Parts[0].Content
-	if content == nil || content.MsgType != event.MsgText || content.FormattedBody != "" {
+	if content == nil || content.MsgType != event.MsgText {
 		return
 	}
-	content.Body = "> " + strings.ReplaceAll(clipPreview(quoted), "\n", "\n> ") + "\n\n" + content.Body
+	quoted = clipPreview(quoted)
+	content.Body = "> " + strings.ReplaceAll(quoted, "\n", "\n> ") + "\n\n" + content.Body
+	if content.FormattedBody != "" {
+		content.FormattedBody = "<blockquote>" + event.TextToHTML(quoted) + "</blockquote>" + content.FormattedBody
+	}
 }

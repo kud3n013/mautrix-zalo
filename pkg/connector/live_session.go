@@ -1109,10 +1109,10 @@ func (s *liveSession) SendText(ctx context.Context, chatID, text string) (Remote
 }
 
 func (s *liveSession) sendTextID(ctx context.Context, chatID, text, clientID string) (RemoteMessage, error) {
-	return s.sendQuotedTextID(ctx, chatID, text, clientID, nil)
+	return s.sendRichTextID(ctx, chatID, text, clientID, nil, nil)
 }
 
-func (s *liveSession) sendQuotedTextID(ctx context.Context, chatID, text, clientID string, quote *outgoingQuote) (RemoteMessage, error) {
+func (s *liveSession) sendRichTextID(ctx context.Context, chatID, text, clientID string, quote *outgoingQuote, mentions []zalolib.Mention) (RemoteMessage, error) {
 	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(text) == "" {
 		return RemoteMessage{}, errors.New("zalo: chat id and text are required")
 	}
@@ -1133,6 +1133,12 @@ func (s *liveSession) sendQuotedTextID(ctx context.Context, chatID, text, client
 	}
 	if quote != nil {
 		path = quote.apply(payload, zalolib.IsGroupConversationID(chatID))
+	}
+	if len(mentions) > 0 && zalolib.IsGroupConversationID(chatID) {
+		payload["mentionInfo"] = encodeMentions(mentions)
+		if quote == nil {
+			path = mentionRequest(payload)
+		}
 	}
 	self := s.account.UserID
 	s.mu.RUnlock()

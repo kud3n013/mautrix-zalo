@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -85,7 +86,7 @@ func TestInboxResumesBurstAfterRestart(t *testing.T) {
 		t.Fatal(len(got), err)
 	}
 	for i, m := range got {
-		if m != msgs[i+1] {
+		if !reflect.DeepEqual(m, msgs[i+1]) {
 			t.Fatalf("incorrect message %d: %+v", i, m)
 		}
 	}

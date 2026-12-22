@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"go.mau.fi/mautrix-zalo/pkg/zalolib"
 )
 
 // Request/flow constants from ctdozlite (chat.rs, history_sync.rs) and the
@@ -128,6 +130,8 @@ type SyncedMessage struct {
 	// the preview that the sender attached.
 	ReplyTo   string
 	ReplyText string
+	// Mentions refer to Text and carry resolved user ids.
+	Mentions []zalolib.Mention
 }
 
 // GroupIDPrefix is the Zalo client's GROUPID_PREFIX: a group conversation id
@@ -1097,15 +1101,22 @@ func transcodeImageURL(u string) string {
 // routed by their own ids; a message whose chat or sender cannot be resolved
 // is dropped rather than guessed.
 func (ru *run) normalize(ctx context.Context, chunk *MessageChunk) []SyncedMessage {
-	var ids []string
+	var ids, mentioned []string
 	for _, p := range chunk.Partitions {
 		bare, _ := bareConvID(p.ID)
 		ids = append(ids, bare)
 		for _, m := range p.Messages {
 			ids = append(ids, strings.TrimSpace(m.SenderID))
+			if m.Meta != nil {
+				for _, mention := range m.Meta.Mentions {
+					mentioned = append(mentioned, strings.TrimSpace(mention.UID))
+				}
+			}
 		}
 	}
 	ru.resolveIDs(ctx, ids)
+	// Separate, so that a bad mention can't cost a sender its lookup.
+	ru.resolveIDs(ctx, mentioned)
 	var out []SyncedMessage
 	for _, p := range chunk.Partitions {
 		bare, group := bareConvID(p.ID)
@@ -1270,7 +1281,26 @@ func (ru *run) normalizeMessage(m Message, localID string, group bool) (SyncedMe
 			out.Kind, out.Text = "unsupported", fmt.Sprintf("empty message type %d", m.MsgType)
 		}
 	}
+	if group && m.Meta != nil && (out.Kind == "text" || out.Kind == "photo") {
+		out.Mentions = ru.mentions(m.Meta.Mentions)
+	}
 	return out, keep
+}
+
+// mentions resolves the mentioned users. One that can't be resolved is left
+// out, which leaves the name in the text.
+func (ru *run) mentions(raw []Mention) []zalolib.Mention {
+	var out []zalolib.Mention
+	for _, m := range raw {
+		mention := zalolib.Mention{Pos: int(m.Pos), Len: int(m.Len), UID: ru.local(m.UID)}
+		if mention.UID == zalolib.MentionAllUID || m.Type == zalolib.MentionTypeAll {
+			mention.UID, mention.Type = zalolib.MentionAllUID, zalolib.MentionTypeAll
+		} else if !isDigits(mention.UID) {
+			continue
+		}
+		out = append(out, mention)
+	}
+	return out
 }
 
 func isCallAttach(a Attach, content string) bool {

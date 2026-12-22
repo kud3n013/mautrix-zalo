@@ -18,7 +18,7 @@ func (z *ZaloConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (z *ZaloConnector) GetBridgeInfoVersion() (info, capabilities int) {
-	return 2, 5
+	return 2, 6
 }
 
 // Mark these paths partial: unknown stickers become photos and fresh
@@ -31,7 +31,7 @@ func mediaFeatures(mime string, caption event.CapabilitySupportLevel) *event.Fil
 }
 
 var roomCaps = &event.RoomFeatures{
-	ID: "fi.mau.zalo.capabilities.recall.v6",
+	ID: "fi.mau.zalo.capabilities.mentions.v7",
 	File: event.FileFeatureMap{
 		event.MsgImage:      mediaFeatures("image/*", event.CapLevelPartialSupport),
 		event.CapMsgSticker: mediaFeatures("image/*", event.CapLevelRejected),
@@ -53,6 +53,21 @@ var roomCaps = &event.RoomFeatures{
 	TypingNotifications: false,
 }
 
+// Mentions exist only in groups. Beeper sends user links only when they are
+// fully supported.
+var groupCaps = func() *event.RoomFeatures {
+	caps := *roomCaps
+	caps.ID += "+group"
+	caps.Formatting = event.FormattingFeatureMap{
+		event.FmtUserLink:      event.CapLevelFullySupported,
+		event.FmtAtRoomMention: event.CapLevelFullySupported,
+	}
+	return &caps
+}()
+
 func (c *ZaloClient) GetCapabilities(ctx context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
+	if portal != nil && portal.Portal != nil && zalolib.IsGroupConversationID(string(portal.ID)) {
+		return groupCaps
+	}
 	return roomCaps
 }

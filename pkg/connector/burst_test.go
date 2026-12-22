@@ -151,7 +151,7 @@ func TestPendingPagesPassBlockedRoom(t *testing.T) {
 		if n > 200 {
 			chat = "active"
 		}
-		if _, err := s.db.Exec(ctx, "INSERT INTO zalo_outbox ("+sendColumns+") VALUES ('a',$1,$2,'room','user','txn',$3,'m.text','same','queued','',0,'')", fmt.Sprint(n), chat, n); err != nil {
+		if _, err := s.db.Exec(ctx, "INSERT INTO zalo_outbox ("+sendColumns+") VALUES ('a',$1,$2,'room','user','txn',$3,'m.text','same','queued','',0,'','')", fmt.Sprint(n), chat, n); err != nil {
 			t.Fatal(err)
 		}
 	}

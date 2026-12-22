@@ -352,6 +352,11 @@ func (c *ZaloClient) historyBackfillMessage(ctx context.Context, portal *bridgev
 	c.historyFailures.clear(row)
 	sentAt := unixMillis(row.Timestamp)
 	converted := &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}}
+	// Links only: imported messages must not notify anyone. The empty list says
+	// so to clients that would otherwise look for names in the text.
+	if users, all := c.renderMentions(part.Content, kind, decodeMentions(row.Mentions)); len(users) > 0 || all {
+		part.Content.Mentions = &event.Mentions{}
+	}
 	if err = c.linkHistoryQuote(ctx, row, converted); err != nil {
 		return nil, err
 	}

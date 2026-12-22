@@ -197,6 +197,9 @@ func (c *ZaloClient) groupChatInfo(chat RemoteChat) (*bridgev2.ChatInfo, error) 
 		Members: &bridgev2.ChatMemberList{
 			IsFull:    false,
 			MemberMap: make(bridgev2.ChatMemberMap, len(chat.Members)+1),
+			// Beeper offers @room only to users who may notify the room.
+			// Zalo decides who can mention everyone.
+			PowerLevels: &bridgev2.PowerLevelOverrides{RoomMention: ptr.Ptr(0)},
 		},
 	}
 	if chat.Title != "" {

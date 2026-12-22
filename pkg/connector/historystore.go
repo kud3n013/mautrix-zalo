@@ -41,6 +41,8 @@ type historyRow struct {
 	// ReplyTo is the server id of the quoted message.
 	ReplyTo   string
 	ReplyText string
+	// Mentions is a JSON list of zalolib.Mention.
+	Mentions string
 }
 
 const historySchema = `
@@ -61,6 +63,7 @@ CREATE TABLE IF NOT EXISTS zalo_phone_history (
 	sticker_id     BIGINT  NOT NULL DEFAULT 0,
 	reply_to       TEXT    NOT NULL DEFAULT '',
 	reply_text     TEXT    NOT NULL DEFAULT '',
+	mentions       TEXT    NOT NULL DEFAULT '',
 	PRIMARY KEY (login_id, chat_id, msg_id)
 )`
 
@@ -72,9 +75,10 @@ var historyAddedColumns = []struct{ name, def string }{
 	{"sticker_id", "BIGINT NOT NULL DEFAULT 0"},
 	{"reply_to", "TEXT NOT NULL DEFAULT ''"},
 	{"reply_text", "TEXT NOT NULL DEFAULT ''"},
+	{"mentions", "TEXT NOT NULL DEFAULT ''"},
 }
 
-const historyColumns = `chat_id, msg_id, sender_id, from_self, ts, kind, text, media_url, file_name, thumb_url, media_missing, sticker_cat_id, sticker_id, reply_to, reply_text`
+const historyColumns = `chat_id, msg_id, sender_id, from_self, ts, kind, text, media_url, file_name, thumb_url, media_missing, sticker_cat_id, sticker_id, reply_to, reply_text, mentions`
 
 const historyIndex = `CREATE INDEX IF NOT EXISTS zalo_phone_history_ts_idx ON zalo_phone_history (login_id, chat_id, ts)`
 
@@ -142,10 +146,10 @@ func (h *historyStore) insertBatch(ctx context.Context, loginID string, msgs []p
 			m.MsgID = canonical
 			res, err := h.db.Exec(ctx, `
 				INSERT INTO zalo_phone_history (login_id, `+historyColumns+`)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 				ON CONFLICT (login_id, chat_id, msg_id) DO NOTHING`,
 				loginID, m.ThreadID, m.MsgID, m.SenderID, m.FromSelf, m.Timestamp, m.Kind, m.Text, m.MediaURL, m.FileName,
-				m.ThumbURL, m.MediaMissing, int64(m.StickerCatID), int64(m.StickerID), m.ReplyTo, m.ReplyText)
+				m.ThumbURL, m.MediaMissing, int64(m.StickerCatID), int64(m.StickerID), m.ReplyTo, m.ReplyText, encodeMentions(m.Mentions))
 			if err != nil {
 				return err
 			}
@@ -167,6 +171,9 @@ func (h *historyStore) insertBatch(ctx context.Context, loginID string, msgs []p
 				return err
 			}
 			if err := h.refreshQuote(ctx, loginID, m); err != nil {
+				return err
+			}
+			if err := h.refreshMentions(ctx, loginID, m); err != nil {
 				return err
 			}
 		}
@@ -243,6 +250,18 @@ func (h *historyStore) refreshQuote(ctx context.Context, loginID string, m phone
 	_, err := h.db.Exec(ctx, `UPDATE zalo_phone_history SET reply_to=$1, reply_text=$2
 		WHERE login_id=$3 AND chat_id=$4 AND msg_id=$5 AND sender_id=$6 AND ts=$7 AND reply_to='' AND reply_text=''`,
 		m.ReplyTo, m.ReplyText, loginID, m.ThreadID, m.MsgID, m.SenderID, m.Timestamp)
+	return err
+}
+
+// refreshMentions does the same for mentions. Their offsets are only valid for
+// the text they came with.
+func (h *historyStore) refreshMentions(ctx context.Context, loginID string, m phonesync.SyncedMessage) error {
+	if len(m.Mentions) == 0 {
+		return nil
+	}
+	_, err := h.db.Exec(ctx, `UPDATE zalo_phone_history SET mentions=$1
+		WHERE login_id=$2 AND chat_id=$3 AND msg_id=$4 AND sender_id=$5 AND ts=$6 AND text=$7 AND mentions=''`,
+		encodeMentions(m.Mentions), loginID, m.ThreadID, m.MsgID, m.SenderID, m.Timestamp, m.Text)
 	return err
 }
 
@@ -359,7 +378,7 @@ func scanHistory(rows dbutil.Rows) ([]historyRow, error) {
 	for rows.Next() {
 		var r historyRow
 		if err := rows.Scan(&r.ChatID, &r.MsgID, &r.SenderID, &r.FromSelf, &r.Timestamp, &r.Kind, &r.Text, &r.MediaURL, &r.FileName,
-			&r.ThumbURL, &r.MediaMissing, &r.StickerCatID, &r.StickerID, &r.ReplyTo, &r.ReplyText); err != nil {
+			&r.ThumbURL, &r.MediaMissing, &r.StickerCatID, &r.StickerID, &r.ReplyTo, &r.ReplyText, &r.Mentions); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

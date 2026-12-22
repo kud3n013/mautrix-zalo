@@ -364,7 +364,7 @@ func TestCapabilitiesAreNotALiveMessenger(t *testing.T) {
 		t.Fatalf("caps advertise features that are not implemented: %+v", caps)
 	}
 	info, capVersion := (&ZaloConnector{}).GetBridgeInfoVersion()
-	if info != 2 || capVersion != 5 {
+	if info != 2 || capVersion != 6 {
 		t.Fatalf("versions %d %d", info, capVersion)
 	}
 	if roomCaps.Reaction != event.CapLevelFullySupported || roomCaps.ReactionCount != 0 || len(roomCaps.AllowedReactions) != 6 {
@@ -375,6 +375,14 @@ func TestCapabilitiesAreNotALiveMessenger(t *testing.T) {
 	}
 	if roomCaps.Reply != event.CapLevelPartialSupport || roomCaps.ReadReceipts || roomCaps.MaxTextLength != 0 {
 		t.Fatalf("room caps = %+v", roomCaps)
+	}
+	client := &ZaloClient{}
+	in := func(chat networkid.PortalID) *event.RoomFeatures {
+		return client.GetCapabilities(t.Context(), &bridgev2.Portal{Portal: &database.Portal{PortalKey: networkid.PortalKey{ID: chat}}})
+	}
+	// Beeper sends a user link only at exactly this level.
+	if dm, group := in("2002"), in("g77"); dm.Formatting != nil || group.Formatting[event.FmtUserLink] != event.CapLevelFullySupported || group.Formatting[event.FmtAtRoomMention] != event.CapLevelFullySupported || dm.ID == group.ID || group.Reply != dm.Reply {
+		t.Fatalf("mention caps = %+v, %+v", dm, group)
 	}
 }
 

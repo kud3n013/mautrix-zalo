@@ -1,31 +1,65 @@
 # Zalo PC protocol notes
 
-The connector uses Zalo PC HTTP and WebSocket services.
+This document is for people who work on the Zalo side of the bridge. It records what is known about Zalo's requests and signals, and how sure we are. The connector uses the HTTP and WebSocket services of Zalo PC. How the bridge stores and delivers messages is in [architecture](architecture.md).
+
+- [How sure we are](#how-sure-we-are)
+- [Evidence used](#evidence-used)
+- [Desktop QR login contract](#desktop-qr-login-contract)
+- [Chat and history transport](#chat-and-history-transport)
+- [Replies](#replies)
+- [Group members](#group-members)
+- [Mentions](#mentions)
+- [Recalled and deleted messages](#recalled-and-deleted-messages)
+- [Call signals](#call-signals)
+- [Attachments](#attachments)
+
+## How sure we are
+
+Each section says where its facts come from. These words have a fixed meaning:
+
+| Words | Meaning |
+| --- | --- |
+| Seen, confirmed | It happened with a real account |
+| From the web client, from another client | Read in that client's code. The bridge has not necessarily seen it |
+| Not seen yet | Built from code or other sources, and still waiting for a real case |
+| Unknown, assumed | No source explains it. The bridge guesses carefully or does nothing |
+
+For sending there is one general rule: `error_code: 0` does not prove that a quote, a mention or a recall worked. Check the result in the Zalo app.
+
+Summary of what has been seen. The [roadmap](../ROADMAP.md) has the full status.
+
+| Area | Seen with a real account | Not seen yet |
+| --- | --- | --- |
+| Login, group directory | Yes | |
+| Replies | Both directions, in a group | A reply from Beeper in a direct chat |
+| Group members | The import, and the check of the group versions | A signal for one person who joins or leaves |
+| Mentions | From Beeper: reported working in a test group on 22 December 2026 | One that comes from Zalo, and one in a text reply |
+| Recalls | Your own messages, in a group, both directions | By someone else, in a direct chat, or a refusal |
+| Deletions | One, only for this account, in a group | For everyone, by a group admin |
+| Calls | A direct video call that was answered, a voice call that was cancelled, and group calls that were missed, answered and declined | A direct call that was declined |
 
 ## Evidence used
 
 - Official package redirect: <https://zalo.me/download/zalo-pc?utm=90000&client_type=mac&os_version=11>
-- Downloaded artifact: `ZaloSetup-universal-26.12.10.dmg`
+- Downloaded artifact: `ZaloSetup-universal-26.12.10.dmg`, version `26.12.10`
 - The bundle is a universal Mach-O containing an x86_64 slice.
 - SHA-256: `6ab12a334cbfd57830aad367343e4f066bfa0c35bebd20f0f853e7c54bb07112`
-- Independent protocol reference: <https://github.com/ctdoteam1110/ctdozlite>
+- Independent protocol reference: <https://github.com/ctdoteam1110/ctdozlite> (`ctdozlite` below)
 - Additional endpoint index: <https://github.com/vnuh05/ReZalo>
+- The code of Zalo's current web client, and `zalo-for-linux` for calls
 
 The Android Craft Anything study and ADB device checks provide comparison data. Runtime traffic uses the PC session. The group directory and session bootstrap have also been checked against a live account.
 
-The current DMG's embedded configuration reports `apiVersion: 699` and `apiType: 30`; the connector uses those values. The package is version `26.12.10`.
+The current DMG's embedded configuration reports `apiVersion: 699` and `apiType: 30`. The connector uses those values as `zpw_ver` and `zpw_type`.
 
 ## Desktop QR login contract
 
-The actual desktop login path is QR-based:
+The desktop login uses a QR code. The bridge does the same:
 
-1. `GET {auth}/api/login/reqqr` with the IMEI, computer name, language, client time, type, and client version.
+1. `GET {auth}/api/login/reqqr` with the IMEI, computer name, language, client time, type, and client version. This creates the QR ticket.
 2. Poll the returned `chk_wait_scan` URL until the phone scans the QR code.
-3. Poll `chk_wait_cfirm` until the phone confirms the login. The response sets `zpw_sek`.
-4. Call `getLoginInfo` with that cookie to receive the encrypted session metadata.
-
-The bridge uses the native PC QR flow by default. The login request creates a QR ticket with the official PC endpoint, waits for the phone to scan and confirm it, captures the server-issued `zpw_sek`, and then calls `getLoginInfo` with the same device identity.
-
+3. Poll `chk_wait_cfirm` until the phone confirms the login. The response sets the cookie `zpw_sek`.
+4. Call `getLoginInfo` with that cookie and the same device identity. The answer has the encrypted session metadata.
 
 ```text
 GET https://wpa.zaloapp.com/api/login/getLoginInfo
@@ -40,27 +74,53 @@ The request uses Zalo's parameter-cipher v2:
 4. Encrypt the JSON request parameters.
 5. Add the `getlogininfo` sign key and the current `zpw_ver`/`zpw_type` values.
 
-A successful response supplies `zpw_enk`, the numeric user id, display name, and a service map. `zpw_enk` is decoded into the AES key used for authenticated request payloads. The original `zpw_sek` remains both a cookie and an authentication header.
+A successful response supplies `zpw_enk`, the numeric user ID, the display name, and a service map. `zpw_enk` is decoded into the AES key for authenticated request payloads. The original `zpw_sek` remains both a cookie and an authentication header.
 
 ## Chat and history transport
 
-`getfriends` and profile lookup populate direct contacts. The PC group directory uses `getlg/v4` followed by `getmg-v2` with zero versions for names and members. A group has a `g` prefix locally, and a bare `grid` on the wire. Direct texts use `sms` and group texts use `group/sendmsg`.
+**Contacts and groups.** `getfriends` and profile lookup give the direct contacts. The PC group directory uses `getlg/v4`, and then `getmg-v2` with zero versions for names and members. A group ID has the prefix `g` inside the bridge, and is a bare `grid` on the wire.
 
-With `ZALO_CHAT_STREAM=1` the authenticated socket pulls advertised chat queues. A 533 missing-ID announcement triggers a 570 request. Each parsed page and its checkpoint commit together before fetching more. A rejected page leaves the previous checkpoint intact. HTTP `get-last-msgs` provides a baseline and periodic reconciliation. Read state from `get-last-seen` is best effort. Command 12009 requires a JSON-encoded `param` containing `group` and `oneone` lists of bare conversation IDs (up to 50 each). Replay retention and cursor expiry behavior still need live outage tests.
+**Sending text.** Direct texts use `sms`, and group texts use `group/sendmsg`.
 
-Sync V2 requires phone approval. Only completed transfers without warnings advance the per-chat incremental boundary. Unresolved senders and transfer limits are reported. Import and live messages share sender-scoped client/server ID aliases and media conversion. Ordinary bridgev2 backfill filters events inside an existing timeline. A missing mapping alone cannot prove a message was never delivered.
+**Snapshot.** HTTP `get-last-msgs` gives the baseline and the regular check. The read state from `get-last-seen` is best effort. Command 12009 requires a JSON-encoded `param` with the lists `group` and `oneone`. They contain bare conversation IDs, up to 50 each.
+
+**Stream.** With `ZALO_CHAT_STREAM=1`, the authenticated socket pulls the chat queues that the server advertises. A 533 announcement of missing IDs triggers a 570 request. Each parsed page and its checkpoint are saved together before the next request. A rejected page leaves the previous checkpoint as it was.
+
+How long the server keeps messages for a replay, and what happens when a cursor expires, still need live outage tests.
+
+**Phone history.** Sync V2 requires approval on the phone. Only a completed transfer without warnings moves the boundary of a chat forward. Senders that can't be resolved and transfer limits are reported. Imported and live messages share the same client and server ID aliases, scoped to the sender, and the same media conversion.
+
+Ordinary bridgev2 backfill leaves out events that fall inside an existing timeline. A missing mapping alone cannot prove that a message was never delivered.
 
 ## Replies
 
-Text that quotes a message uses `/api/message/quote` (command 11771) on the chat host and `/api/group/quote` (11197) on the group host. It adds `qmsgOwner`, `qmsgId`, `qmsgCliId`, `qmsgTs`, `qmsgType` and `qmsg` to the usual text parameters. The owner must be the sender's real user ID, `qmsgId` the server ID and `qmsgCliId` the sender's client ID. Zalo answers `error_code: 0` for wrong IDs too, and the phone then shows an ordinary message, so a successful response does not prove the quote worked. The bridge sends every quote as type 1 with a text preview.
+Evidence: confirmed in both directions in a group. The direct endpoint has not been confirmed.
+
+| | Direct | Group |
+| --- | --- | --- |
+| Host and path | chat host, `/api/message/quote` (command 11771) | group host, `/api/group/quote` (11197) |
+
+Text that quotes a message adds these fields to the usual text parameters: `qmsgOwner`, `qmsgId`, `qmsgCliId`, `qmsgTs`, `qmsgType` and `qmsg`.
+
+- `qmsgOwner` must be the sender's real user ID.
+- `qmsgId` is the server ID, and `qmsgCliId` the sender's client ID.
+- The bridge sends every quote as type 1 with a text preview.
+
+Zalo also answers `error_code: 0` for wrong IDs, and the phone then shows an ordinary message.
 
 An incoming item carries `quote` with `globalMsgId`, `cliMsgId` and `msg`. Sync V2 has the same data in the message metadata.
 
 ## Group members
 
-`getmg-v2` lists a group's members in `memVerList` as `<uid>_<version>` strings, with `creatorId`, `adminIds`, `totalMember` and `setting` beside it. The web client and ctdozlite both read it this way. The bridge has no limit on the size of a group. WhatsApp's bridge, whose groups also reach about 1,000 people, has no limit by default either. Members are added 10 at a time and unknown profiles are loaded 50 at a time.
+Evidence: the web client and `ctdozlite` read the list the same way. The import has worked. No real join or leave signal has been seen yet.
 
-**Signals.** A change arrives as an item in the control queue, in the same list as the call signals, with `content.act_type: "group"`. This comes from the web client's code. The bridge has not seen a real one yet.
+`getmg-v2` lists a group's members in `memVerList` as `<uid>_<version>` strings. Beside it are `creatorId`, `adminIds`, `totalMember` and `setting`.
+
+The bridge has no limit on the size of a group. WhatsApp's bridge, whose groups also reach about 1,000 people, has no limit by default either. Members are added 10 at a time, and unknown profiles are loaded 50 at a time.
+
+### Signals
+
+A change arrives as an item in the control queue, in the same list as the call signals, with `content.act_type: "group"`. This comes from the web client's code.
 
 | `content.act` | Meaning |
 | --- | --- |
@@ -68,46 +128,94 @@ An incoming item carries `quote` with `globalMsgId`, `cliMsgId` and `msg`. Sync 
 | `leave`, `remove_member` | They left or were removed |
 | `block_member` | They were blocked. The web client changes the member list only when `remove_member` arrives, so the bridge only checks the group |
 
-`content.data` is an object or a JSON string with `groupId` (or `group_id`), `updateMembers` as a list of `{id, dName, avatar, type}`, `sourceId` for the person who did it, `totalMembers`, `version` and `time` in milliseconds. The bridge applies a signal that is at most 5 minutes old. An older one can be a replay, so it only starts a check. So does one that names this account.
+`content.data` is an object or a JSON string with these fields:
 
-**Check.** `getlg/v4` returns a version for every group. Each group signal carries the group's new version, and the web client loads only the groups whose version differs from its own. The bridge does the same a minute after it connects and then every 15 minutes, which is one request if nothing has changed. The versions inside `memVerList` belong to the people's profiles and are not used.
+| Field | Meaning |
+| --- | --- |
+| `groupId` or `group_id` | The group |
+| `updateMembers` | A list of `{id, dName, avatar, type}` |
+| `sourceId` | The person who did it |
+| `totalMembers`, `version` | The group's new size and version |
+| `time` | Milliseconds |
 
-**Removal.** The bridge removes a person after a recent `leave` or `remove_member` that names them, or when a complete list does not have them. A list is complete only if all of these are true:
+The bridge applies a signal that is at most 5 minutes old. An older one can be a replay, so it only starts a check. So does one that names this account.
+
+### Check
+
+`getlg/v4` returns a version for every group. Each group signal carries the group's new version, and the web client loads only the groups whose version differs from its own.
+
+The bridge does the same a minute after it connects and then every 15 minutes. This is one request if nothing has changed. The versions inside `memVerList` belong to the people's profiles and are not used.
+
+### Removal
+
+The bridge removes a person after a recent `leave` or `remove_member` that names them, or when a complete list does not have them. A list is complete only if all of these are true:
 
 - It has exactly `totalMember` entries.
 - This account is on it.
 - `setting.lockViewMember`, which hides members from ordinary members, is off.
 
-**Short lists.** After the first import of 69 groups, four lists were far too short: 2 of 110 members, 8 of 148, 2 of 604 and 4 of 992. The likely cause is a limit that Zalo offers for communities. According to [Zalo's help](https://help.zalo.me/huong-dan/chuyen-muc/tro-chuyen-nhom/quyen-xem-danh-sach-thanh-vien/), leaders can choose that ordinary members see only the leaders, can mention only them, and cannot see who joins or leaves. The web client reloads a group when `lockViewMember` changes, and adds a new admin itself if the group is locked and the list lacks them, so the server must be shortening the list. The log did not have the setting when these groups were loaded, so this is not confirmed for the four.
+A signal wins over a list that was requested up to a minute after it, and an older list never replaces a newer one. This account is never removed.
+
+### Short lists
+
+After the first import of 69 groups, four lists were far too short: 2 of 110 members, 8 of 148, 2 of 604 and 4 of 992.
+
+The likely cause is a limit that Zalo offers for communities. According to [Zalo's help](https://help.zalo.me/huong-dan/chuyen-muc/tro-chuyen-nhom/quyen-xem-danh-sach-thanh-vien/), leaders can choose that ordinary members see only the leaders, can mention only them, and cannot see who joins or leaves.
+
+The web client reloads a group when `lockViewMember` changes. If the group is locked and the list lacks a new admin, it adds them itself. The server must therefore be shortening the list. The log did not have the setting when these groups were first loaded. A later check counted four groups as `hidden`, which fits this cause.
 
 The bridge does not look for the hidden members in another way. Leaders and people who write are listed, and nobody is removed because of a short list.
 
-`getgi/v2` (command 11162) returns members page by page in `currentMems` and `admins`, with `mpage`, `mcount` and `hasMoreMember`. The bridge does not use it. The web client asks for a next page only if the previous page had `hasMoreMember: 1`, never because `memVerList` is short. It has also retired that path: its defaults are `enable_flow_v2: true` and `drop_legacy_ginfo_api: 1`, and then `getmg-v2` is its only source.
+`getgi/v2` (command 11162) returns members page by page in `currentMems` and `admins`, with `mpage`, `mcount` and `hasMoreMember`. The bridge does not use it:
 
-A signal wins over a list that was requested up to a minute after it, and an older list never replaces a newer one. This account is never removed.
+- The web client asks for a next page only if the previous page had `hasMoreMember: 1`, never because `memVerList` is short.
+- It has also retired that path. Its defaults are `enable_flow_v2: true` and `drop_legacy_ginfo_api: 1`, and then `getmg-v2` is its only source.
 
-**Notices.** Zalo shows a line in the chat when someone joins, so Beeper shows one too if a recent signal names a single person. Departures are always silent: Zalo has a way to leave without telling the group, and no field is known that marks it.
+### Notices
 
-The log line "Updated Zalo group members" gives the counts. `skipped` are people without a name, and `unlisted` is how many more members Zalo counts than it lists. `hidden` is `lockViewMember`, and `group_type` and `group_sub_type` are Zalo's own codes, whose meaning is not confirmed. Each check writes "Checked Zalo group members" with the number of groups whose list is `complete`, `hidden`, `short` without being hidden, or `missing`. "Zalo group member signal" has the act, age, counts and key names of each signal.
+Zalo shows a line in the chat when someone joins, so Beeper shows one too if a recent signal names a single person. Departures are always silent. Zalo has a way to leave without telling the group, and no field is known that marks it.
+
+### Log lines
+
+| Line | Contents |
+| --- | --- |
+| "Updated Zalo group members" | The counts for one group. `skipped` are people without a name. `unlisted` is how many more members Zalo counts than it lists. `hidden` is `lockViewMember`. `group_type` and `group_sub_type` are Zalo's own codes, whose meaning is not confirmed |
+| "Checked Zalo group members" | The number of groups whose list is `complete`, `hidden`, `short` without being hidden, or `missing` |
+| "Zalo group member signal" | The act, age, counts and key names of each signal |
 
 ## Mentions
 
-Beeper can mention only people who are in the Matrix room, so the room follows the group's member list (see [Group members](#group-members)).
+Evidence: this section follows the web client's code. Mentions from Beeper were reported working in a test group. A mention that comes from Zalo has not been seen yet.
 
-Only group messages have mentions. This section follows the web client's code. No real one has been sent or received by the bridge yet.
+Only group messages have mentions. Beeper can mention only people who are in the Matrix room, so the room follows the group's member list (see [Group members](#group-members)).
 
-A group text with mentions uses `/api/group/mention` (command 11198) on the group host, with `grid`, `message`, `clientId`, `mentionInfo`, `language` and `visibility`. It has no `imei`, unlike an ordinary group text. A quoting text stays on `/api/group/quote` and adds `mentionInfo`. That field is a JSON string holding a list of `{pos, len, uid, type}`:
+### Sending mentions
+
+A group text with mentions uses `/api/group/mention` (command 11198) on the group host. Its parameters are `grid`, `message`, `clientId`, `mentionInfo`, `language` and `visibility`. It has no `imei`, unlike an ordinary group text. A quoting text stays on `/api/group/quote` and adds `mentionInfo`.
+
+`mentionInfo` is a JSON string holding a list of `{pos, len, uid, type}`:
 
 - `pos` and `len` count UTF-16 code units, as JavaScript does. The range includes the `@`.
 - `uid` is the user's real ID, with `type` 0. Everyone is `uid` "-1" with `type` 1, and the text in that range is `@All`.
 
-The web client offers `@All` to group owners and admins, and to members of small groups. What the server does with one from anybody else is unknown. As with replies, `error_code: 0` does not prove that the mention worked. Photo and file captions can also carry `mentionInfo`; the bridge does not send it.
+The web client offers `@All` to group owners and admins, and to members of small groups. What the server does with one from anybody else is unknown.
 
-An incoming item carries the same list as `mentions`. When its content is an object, the offsets refer to `title`. The offsets come from the sender's client, so a range that is outside the text, splits an emoji or overlaps another range is ignored, and its text stays plain. Sync V2 has the same list in the message metadata, where user IDs can be global ones that must be resolved first.
-
-In Beeper, a mentioned user becomes a link to that user. `m.mentions` names the people, and this account for `@All`. The bridge does not send a room mention for `@All`: this account is the only real user in the room, and naming it does not depend on the room's power levels. For the other direction, groups let every member mention the room, because Beeper hides `@room` otherwise. Imported history has links and an empty `m.mentions`.
+Photo and file captions can also carry `mentionInfo`. The bridge does not send it.
 
 The outbox stores the final text and its `mentionInfo` together, so a retry after a restart sends the same mention.
+
+### Receiving mentions
+
+An incoming item carries the same list as `mentions`. When its content is an object, the offsets refer to `title`. The offsets come from the sender's client. A range that is outside the text, splits an emoji or overlaps another range is ignored, and its text stays plain.
+
+Sync V2 has the same list in the message metadata. User IDs there can be global ones that must be resolved first.
+
+### In Beeper
+
+- A mentioned user becomes a link to that user. `m.mentions` names the people, and this account for `@All`.
+- The bridge does not send a room mention for `@All`. This account is the only real user in the room, and naming it does not depend on the room's power levels.
+- Groups let every member mention the room, because Beeper hides `@room` otherwise.
+- Imported history has links and an empty `m.mentions`, so it never notifies.
 
 ## Recalled and deleted messages
 
@@ -119,6 +227,7 @@ Recall and delete are separate actions in Zalo. A recall (thu hồi) removes a m
 | Incoming item | `chat.undo` | `chat.delete`, `actionType` not 1 | `chat.delete`, `actionType` 1 |
 | In Beeper | removed, with the client's deleted marker | removed only for this account, without a marker | removed, with the client's deleted marker |
 | Sent by the bridge | yes, for your own messages | never | never |
+| Evidence | confirmed in a group, for your own messages | confirmed for one message in a group | not seen yet |
 
 `onlyMe` and `actionType` have opposite meanings for the value 1. The bridge never calls a delete endpoint, and a refused recall does not fall back to one: `onlyMe: 1` would hide the message here while the recipient keeps it.
 
@@ -133,25 +242,49 @@ These shapes come from the current Zalo web client. A second client implementati
 
 `msgId` and `cliMsgIdUndo` are the target's server and client IDs. `clientId` is new for the request. The bridge sends `visibility` 0, as it does for group text. It needs both target IDs and otherwise sends nothing. It makes one attempt.
 
-A non-zero `error_code` or a negative `data.status` is a refusal. Code 211 means the recipient's Zalo version does not support recalls. The web client names no other code, including one for the time limit. That client allows a recall for `settings.chat.time_undomsg` seconds, or 5 minutes without the setting. The bridge does not enforce a limit, because Zalo decides. As with replies, `error_code: 0` does not prove that the recall worked.
+**Refusal.** A non-zero `error_code` or a negative `data.status` is a refusal. Code 211 means the recipient's Zalo version does not support recalls. The web client names no other code, including one for the time limit.
 
-An incoming recall is an ordinary queue item with `msgType: "chat.undo"` and its own `msgId`. Its content is `{globalMsgId, cliMsgId, srcId, destId}`. The server ID decides the target. The client ID counts only for the same sender, and only while one side has no server ID. A usable `destId` replaces the conversation from the item's outer fields.
+**Time limit.** The web client allows a recall for `settings.chat.time_undomsg` seconds, or 5 minutes without the setting. The server's limit is unknown. The bridge does not enforce one, because Zalo decides.
+
+**Incoming.** A recall is an ordinary queue item with `msgType: "chat.undo"` and its own `msgId`. Its content is `{globalMsgId, cliMsgId, srcId, destId}`. The server ID decides the target. The client ID counts only for the same sender, and only while one side has no server ID. A usable `destId` replaces the conversation from the item's outer fields.
 
 ### Delete
 
-`msgType: "chat.delete"` carries a list of `{uidFrom, uidTo, globalDelMsgId, clientDelMsgId, type, actionType, destId}`. The item's own `uidFrom` is the person who deleted, and the entry's `uidFrom` is the author. `type` 1 or 3 is one message, 2 or 4 a whole conversation. The web client treats `actionType` 1 as a deletion for everyone and any other value as one for this account only. It rewrites the first kind locally to `chat.delete.everyone`; nothing shows that the server sends that type.
+`msgType: "chat.delete"` carries a list of `{uidFrom, uidTo, globalDelMsgId, clientDelMsgId, type, actionType, destId}`.
 
-The bridge handles only single messages. It applies a deletion for this account only when the item comes from this account, so a message that someone else deleted for themselves stays. Cleared conversations change nothing in Beeper. One real `chat.delete` has arrived, in a group, for a message that the user deleted only for themselves, and the bridge applied it correctly. A deletion for everyone by an admin has not been seen yet, so ignored items are written to the debug log with their `type` and `actionType`.
+| Field | Meaning |
+| --- | --- |
+| The item's own `uidFrom` | The person who deleted |
+| The entry's `uidFrom` | The author of the message |
+| `type` | 1 or 3 is one message, 2 or 4 a whole conversation |
+| `actionType` | 1 is a deletion for everyone, any other value one for this account only |
+
+This is how the web client reads it. It rewrites a deletion for everyone locally to `chat.delete.everyone`. Nothing shows that the server sends that type.
+
+The bridge handles only single messages. It applies a deletion for this account only when the item comes from this account, so a message that someone else deleted for themselves stays. Cleared conversations change nothing in Beeper.
+
+One real `chat.delete` has arrived, in a group, for a message that the user deleted only for themselves. The bridge applied it correctly. A deletion for everyone by an admin has not been seen yet, so ignored items are written to the debug log with their `type` and `actionType`.
 
 From Beeper, a bridge receives only an ordinary redaction. The Matrix event has no field for "only for me", and the bridge for X notes that Beeper handles that choice locally. The bridge therefore treats a redaction as a recall and does not advertise `delete_for_me`.
 
 ### Storage
 
-Both kinds of item get the ID `recall:<msgId>` in `zalo_inbox`. The same transaction records the target in `zalo_recall` and deletes its `zalo_phone_history` row. `only_me` marks a deletion for this account, which never counts as a recall. Later copies from the socket, the snapshot or the phone are checked against `zalo_recall` and skipped. A recall whose target is not in Beeper waits up to 30 minutes, in case a copy is already on its way, and then ends. Sync V2 recall records (types 36 and 33) are still skipped, because their target fields are not known.
+Both kinds of item get the ID `recall:<msgId>` in `zalo_inbox`. The same transaction records the target in `zalo_recall` and deletes its `zalo_phone_history` row. `only_me` marks a deletion for this account, which never counts as a recall. Later copies from the socket, the snapshot or the phone are checked against `zalo_recall` and skipped.
+
+A recall whose target is not in Beeper waits up to 30 minutes, in case a copy is already on its way, and then ends. Sync V2 recall records (types 36 and 33) are still skipped, because their target fields are not known.
 
 ## Call signals
 
-The bridge announces an incoming call and does nothing else with it. No real call has been seen by the bridge yet. The fields below are the ones that Zalo's web client, `ctdozlite` and `zalo-for-linux` agree on, unless noted.
+The bridge announces an incoming call and does nothing else with it.
+
+Evidence: the fields below are the ones that Zalo's web client, `ctdozlite` and `zalo-for-linux` agree on, unless noted. Real calls have confirmed some of them:
+
+| Call | Seen |
+| --- | --- |
+| Direct video call, answered | The full signal arrives while the phone rings |
+| Voice call, cancelled | Yes |
+| Direct call, declined | Not seen yet |
+| Group call | The alert has worked, and so have the receipts for a missed and an answered call. One declined call was seen, but the receipt made from it still has to be confirmed |
 
 A call signal is an item in the control queue (commands 601 and 603) with `content.act_type: "voip"`. `content.act` names the event, and `content.data` is an object or a JSON string.
 
@@ -159,7 +292,7 @@ A call signal is an item in the control queue (commands 601 and 603) with `conte
 | --- | --- | --- |
 | Starts to ring | `request` | `group_request` |
 | Call ID | `callId` | `id` |
-| Chat | `uidN`, the caller's user ID | `groupNoiseId`, taken to be the ID that messages use (no client explains it). `groupId` is a 32-bit ID and matched no chat in a real call |
+| Chat | `uidN`, the caller's user ID | `groupNoiseId`, taken to be the ID that messages use (no client explains it). `groupId` is a 32-bit ID and matched no chat in a real call. The bridge uses it only if `groupNoiseId` is missing |
 | Caller | `uidN`; `uidFrom` is the same person's 32-bit ID | `hostCall`, a 32-bit ID. `partnerInfo[]` has the name |
 | This account | `uidTo` | `receiverId` |
 | Type | `params.extendData.callType` | `callType` (clients differ; the bridge follows `zalo-for-linux`) |
@@ -167,37 +300,76 @@ A call signal is an item in the control queue (commands 601 and 603) with `conte
 
 `callType` 1 is video and 0 is voice. `params` and `extendData` can each be an object or a JSON string. For any other type the alert says only "Incoming call".
 
-A call is over after:
+### When a call is over
 
 - **Direct:** `cancel`, `end_call`, `reject`, `busy`, or `answer` with any status except 5. Status 5 is sent within a second of every incoming call and only means that a phone is ringing.
 - **Group:** `group_cancel` or `group_end_call` with a `fromId` of 0, the host or this account, or `group_answer` with 0 or this account. From anyone else, it means that one member left or joined.
 
-The bridge alerts when the ring is at most 60 seconds old, which is the web client's limit, and the call is not over or its own. A ring without a time, a call ID or a valid chat gets no alert. A control cursor is not kept across restarts, so the server can replay old signals. The message ID is `<chat>/call-<call ID>`, which makes a replay of the same call a duplicate.
+### When the bridge alerts
 
-**Unsupported.** `ctdozlite` notes that some sessions get only a stub: `answer` with status 5 and no `extendData`. Nothing in a stub separates an incoming call from one that this account makes, so the bridge logs it and does not alert. A group that is not bridged yet gets no alert either.
+The ring must be at most 60 seconds old, which is the web client's limit. The call must not be over, and must not be this account's own. A ring without a time, a call ID or a valid chat gets no alert. A group that is not bridged yet gets no alert either.
 
-**Nothing is sent back.** Clients that can take calls report "ringing" (407, or 12439 for a group). `ctdozlite` stopped doing that because it kept the user's phone from joining the call. The bridge has no `/api/voicecall` request. Its socket writes pings, queue pulls and phone sync only, and a test checks that a call does not change them. It pulls the separate call queue (604) only if the server lists it.
+A control cursor is not kept across restarts, so the server can replay old signals. The message ID is `<chat>/call-<call ID>`, which makes a replay of the same call a duplicate.
 
-Because no real call has been seen, the debug log records shapes. `Zalo call signal` has the command, `act`, call ID, status and type codes, age, key names and, if a ring gets no alert, the reason. `First Zalo control of this kind` and `First Zalo frame of this kind without controls` appear once for anything else, in case a call arrives in another form. `Zalo control socket authenticated` lists the queues that the server offers. Names, user IDs, tokens, relay addresses and message content are not logged.
+`ctdozlite` notes that some sessions get only a stub: `answer` with status 5 and no `extendData`. Nothing in a stub separates an incoming call from one that this account makes, so the bridge logs it and does not alert.
 
-**Group receipts.** Zalo sent no log entry for four real group calls, although imported phone history has entries for older ones. The bridge therefore writes the receipt when the call ends for this account:
+### Nothing is sent back
 
-| Signal | Receipt |
-| --- | --- |
-| `group_cancel` or `group_end_call` from the host or 0 | Missed |
-| `group_end_call` from this account with `reason` 1 | Answered. Seen in two calls that were answered on the phone |
-| `group_end_call` from this account with `reason` 2 | Declined. Seen in one call that was declined on the phone |
-| `group_answer` from this account with status 3 | Declined. Taken from `zalo-for-linux`, not seen yet |
-| Anything else from this account | The call, without an outcome |
+Clients that can take calls report "ringing" (407, or 12439 for a group). `ctdozlite` stopped doing that because it kept the user's phone from joining the call.
 
-**Group caller.** `hostCall` is a 32-bit ID, which matches no person in Beeper. The signal also has `mapNoiseId`, which no reference client reads. The bridge assumes that it links the 32-bit IDs to the user IDs that messages use, because `groupNoiseId` is the long ID of the group. It accepts either direction, and only a result that is already a named person in Beeper and not this account. Then the alert and the receipt come from that person and read like the ones in a direct chat. Otherwise the bridge bot posts them with the name from `partnerInfo`. The debug log has the form of the map as `map_noise_id`, without its IDs.
+The bridge has no `/api/voicecall` request. Its socket writes pings, queue pulls and phone sync only, and a test checks that a call does not change them. It pulls the separate call queue (604) only if the server lists it.
 
-Real signals name the person in `fromId` or, in a `group_cancel`, only in `userId`. The end has no group ID or type, so the bridge remembers a ringing group call for 5 minutes. A restart during the ring can lose the receipt. The ID is `<chat>/call-log-<call ID>`, and the first outcome counts. The receipt has no duration, because no signal is known for this account leaving a call that others continue. A later phone sync could add the phone's own entry for the same call as a second line.
+### Group receipts
+
+Zalo sent no log entry for four real group calls, although imported phone history has entries for older ones. The bridge therefore writes the receipt when the call ends for this account:
+
+| Signal | Receipt | Evidence |
+| --- | --- | --- |
+| `group_cancel` or `group_end_call` from the host or 0 | Missed | The receipt has worked |
+| `group_end_call` from this account with `reason` 1 | Answered | Seen in two calls that were answered on the phone |
+| `group_end_call` from this account with `reason` 2 | Declined | Seen in one call that was declined on the phone |
+| `group_answer` from this account with status 0 | Answered | In the bridge's code. Not recorded as seen |
+| `group_answer` from this account with status 3 | Declined | Taken from `zalo-for-linux`, not seen yet |
+| Any other signal that ends the call | The call, without an outcome | |
+
+Real signals name the person in `fromId` or, in a `group_cancel`, only in `userId`. The end has no group ID or type, so the bridge remembers a ringing group call for 5 minutes. A restart during the ring can lose the receipt.
+
+The message ID is `<chat>/call-log-<call ID>`, and the first outcome counts. The receipt has no duration, because no signal is known for this account leaving a call that others continue. A later phone sync could add the phone's own entry for the same call as a second line.
+
+### Group caller
+
+`hostCall` is a 32-bit ID, which matches no person in Beeper. The signal also has `mapNoiseId`, which no reference client reads. The bridge assumes that it links the 32-bit IDs to the user IDs that messages use, because `groupNoiseId` is the long ID of the group.
+
+It accepts either direction, and only a result that is already a named person in Beeper and not this account. Then the alert and the receipt come from that person and read like the ones in a direct chat. Otherwise the bridge bot posts them with the name from `partnerInfo`.
+
+It is still to be confirmed that group calls appear as the caller.
+
+### Log entry of a direct call
 
 For a direct call, the log entry arrives later as `chat.recommended` with `params` `{reason, isCaller, calltype, duration}`. It carries no call ID that is known, so it is not linked to the alert. A `recommened.misscall` was declined by this account if `isCaller` is 0 and `reason` is 3.
 
+### Log lines
+
+Few real calls have been seen, so the debug log records shapes:
+
+| Line | Contents |
+| --- | --- |
+| `Zalo call signal` | The command, `act`, call ID, status and type codes, age and key names. If a ring gets no alert, the reason. `map_noise_id` is the form of `mapNoiseId`, without its IDs |
+| `First Zalo control of this kind`, `First Zalo frame of this kind without controls` | Written once for anything else, in case a call arrives in another form |
+| `Zalo control socket authenticated` | The queues that the server offers |
+
+Names, user IDs, tokens, relay addresses and message content are not logged.
+
 ## Attachments
 
-Files can use dlfl.vn and redirects through flchat.vn to dlmd.me for anonymous HTTPS downloads. It receives no session headers. Outgoing files use 256000-byte chunks, file completion controls and a separate delivery request. Photos use the HD photo route. Voice and video keep their original bytes via the file route. The bridge checks sticker IDs against the catalog and image content before sending natively. Incoming stickers prefer verified animated assets and skip sprite sheets. Remaining fallbacks and test commands are listed in the README.
+**Downloads.** Files come from `dlfl.vn`, with redirects through `flchat.vn` to `dlmd.me`. Group videos can also go through numbered hosts on `mdchat.me`. These are anonymous HTTPS downloads and receive no session headers. Old history links on `dlfl.me` are not tried: the sampled files were all gone.
 
-Keep the bridge database private. Pending work may include message bodies, signed attachment links and Matrix file metadata. Confirmed delivery clears queue payloads. The history table retains imported content.
+**Uploads.** Outgoing files are sent in parts of 1 MiB. A control message or the answer to the last part gives the address of the finished file. A separate request then delivers the message. Photos use the HD photo route.
+
+**Video and voice.** They are sent as native Zalo video and voice when the format fits. Otherwise the original bytes go through the file route.
+
+**Stickers.** Before it sends a native sticker, the bridge checks the sticker ID and the image against Zalo's catalog. For incoming stickers it prefers verified animated files, and turns PNG strips into GIFs.
+
+The limits, formats and fallbacks are in [architecture](architecture.md#media).
+
+Keep the bridge database private. Pending work can include message text, signed attachment links and Matrix file metadata. Confirmed delivery clears the queue contents. The history table keeps imported content.

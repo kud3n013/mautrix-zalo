@@ -1,82 +1,154 @@
-# Development workflow
+# Development
 
-Operator setup, registration, secrets, storage, and health are in the README. This file is how to build and check the tree. Do not modify bridge-manager. Do not add zalo to officialBridges. `bbctl run` does not support this bridge.
+This guide is for people who build, test or change the bridge. Setup and use are in the [README](../README.md). How the parts work together is in [architecture](architecture.md), and Zalo's side is in the [protocol notes](zalo-protocol.md).
 
-## Checks
+- [Requirements](#requirements)
+- [Build](#build)
+- [Checks](#checks)
+- [Rules for the code](#rules-for-the-code)
+- [Checks with a real account](#checks-with-a-real-account)
+- [Containers](#containers)
+- [What not to commit](#what-not-to-commit)
 
-Packaging checks do not need a Beeper account or a Zalo account:
+## Requirements
 
-```
-python3 -m unittest discover -s packaging -v
-```
+- Go 1.26 or newer. The checks on GitHub use 1.26 and 1.27.
+- A C compiler, because the bridge uses `mattn/go-sqlite3`. `CGO_ENABLED=0` cannot build the program.
+- Python 3 for the packaging checks. They use only the standard library.
+- Optional: `ffmpeg` and `ffprobe`, to send native videos and voice notes.
 
-`make check` is the same command. The tests parse `config/network.example.yaml` and `config/bbctl-bridgev2.example.yaml`, merge them in a temp file, and run `scripts/check_beeper_config.py`. They syntax-check `build.sh` and `docker-run.sh`, and they run the no-`go.mod` guard by copying `build.sh` to an empty directory. They do not talk to Beeper or Zalo and they do not compile the bridge.
+The module is `go.mau.fi/mautrix-zalo`. `go.mod` sets the version of mautrix-go. Do not change it to the older version that `bbctl` uses.
 
-The module is `go.mau.fi/mautrix-zalo`, Go 1.26, the same mautrix revision as the other bridgev2 clones in this workspace. Do not pin it to bbctl's older mautrix. `cmd/mautrix-zalo` links `mattn/go-sqlite3`, so the build needs CGO and a C compiler. `CGO_ENABLED=0` cannot build the binary. `pkg/zalolib` and the safeguard packages stay on the standard library; only `pkg/netpolicy` may import `net/http`, and its default policy dials nothing.
+## Build
 
-```
-gofmt -w .
-gofmt -l .
-go test ./...
-go test -race ./...
-go vet ./...
-make check
-go build -o mautrix-zalo ./cmd/mautrix-zalo
+```bash
 ./build.sh
-git diff --check
+```
+
+This runs `BINARY_NAME=mautrix-zalo go tool maubuild` and writes the program `mautrix-zalo` to the repository folder. It adds the commit and the build time to the program. If `go.mod` is missing, the script stops with exit code 1 and does not download anything.
+
+For a quick build without this information:
+
+```bash
+go build -o mautrix-zalo ./cmd/mautrix-zalo
+```
+
+To see what a program was built from:
+
+```bash
 go version -m ./mautrix-zalo
 ```
 
-## Delivery checks
+## Checks
 
-The offline tests exercise repeated texts, matching timestamps, partial page rollback, reconnects, dropped confirmations, encrypted Matrix media and history edits. Keep test accounts and captured messages out of fixtures. On a private SQLite backup, verify schema initialization twice and compare login, room and message counts.
+Run these before a commit. None of them needs a Beeper or Zalo account, and they can run at the same time.
 
-For an authorized live pilot, enable `ZALO_CHAT_STREAM=1` on one process. Compare the running binary revision, CONNECTED log and registration. Check for reconnect loops, failed Matrix requests and queued work after a snapshot interval. In a designated DM and group compare numbered messages in both clients, including own-device echoes and recovery. Check attachments in the recipient client before claiming native support. Use `sync-phone here` and `sync-phone report` before widening the import. Disabling the environment flag on restart leaves saved work intact.
+Format the code:
 
-
-`./build.sh` is `BINARY_NAME=mautrix-zalo go tool maubuild`. If `go.mod` is missing it exits 1 and prints that command. It does not download a module and it does not call bbctl. The same command is the builder stage of the Dockerfile. The Dockerfile does not build in a tree that has no `go.mod`.
-
-`Dockerfile.ci` copies a binary that `go build` or `./build.sh` already produced. It does not compile.
-
-Do not run `mautrix-zalo -e` or `mautrix-zalo -g` and feed the result to Beeper. Registration is `bbctl config --type bridgev2`, described in the README. Do not pass `--address`. Do not run `bbctl proxy`.
-
-## Run against a real Beeper account
-
-Use a directory outside the git checkout so a live config cannot be committed:
-
-```
-mkdir -p $HOME/.local/share/bbctl/prod/sh-zalo/logs
+```bash
+gofmt -w .
 ```
 
-Write `config.yaml` there with `bbctl config --type bridgev2 --param pickle_key=... --output`, then:
+Look for common mistakes:
 
+```bash
+go vet ./...
 ```
-python3 scripts/merge_network_config.py $HOME/.local/share/bbctl/prod/sh-zalo/config.yaml
-python3 scripts/check_beeper_config.py $HOME/.local/share/bbctl/prod/sh-zalo/config.yaml
+
+Run the Go tests:
+
+```bash
+go test ./...
 ```
 
-Start `mautrix-zalo -c config.yaml` with that directory as the cwd. Relative paths `file:sh-zalo.db?_txlock=immediate` and `./logs/bridge.log` resolve against the cwd, not against the directory that contains the binary.
+Run them again with the race detector. This takes longer:
 
-Confirm with `bbctl whoami` that state leaves `STARTING`. Do not paste `bbctl whoami --raw`.
-
-## What not to commit
-
-- `config.yaml`, `registration.yaml`, anything matching `*.db`, `*.log`, or the `mautrix-zalo` binary. `.gitignore` covers those names.
-- Zalo cookies, including `zpw_sek`. Session state belongs in the bridge database.
-- A pickle key. Pass it on the bbctl command line. Do not bake a default into the repo.
-- Output of `bbctl whoami --raw` (it contains the asmux login token).
-- Changes under `bridge-manager`, including a new template or an `officialBridges` entry.
-
-`config/bbctl-bridgev2.example.yaml` is safe to commit because every secret is a `PLACEHOLDER` marker and the checker rejects the file. `scripts/merge_network_config.py` refuses to edit that directory.
-
-## Container
-
-No image is published. After the module builds:
-
+```bash
+go test -race ./...
 ```
+
+Run the packaging checks:
+
+```bash
+python3 -m unittest discover -s packaging -v
+```
+
+`make check` runs the same packaging checks. It does not run the Go tests.
+
+Look for whitespace errors:
+
+```bash
+git diff --check
+```
+
+GitHub also runs `gofmt -l .` (it must print nothing), the build, `python3 -m compileall packaging scripts`, and `sh -n build.sh docker-run.sh`.
+
+### What the packaging checks do
+
+- They read both files in `config/`, merge them in a temporary file, and check the result with `scripts/check_beeper_config.py`.
+- They check the syntax of `build.sh` and `docker-run.sh`, and that `build.sh` stops without a `go.mod`.
+- They check that the README and this guide still contain certain commands and warnings.
+- They do not build the bridge and do not contact Beeper or Zalo.
+
+### What the Go tests cover
+
+The tests work offline. They cover repeated texts, equal timestamps, pages that are saved only in part, reconnects, lost confirmations, encrypted Matrix media and edits of old messages.
+
+`pkg/connector/probe_live_test.go` is different. It uses a real session from a bridge database, and is skipped unless `ZALO_PROBE_DB` is set.
+
+## Rules for the code
+
+- Only `pkg/netpolicy` may import `net/http`. Its default policy connects to nothing.
+- `pkg/zalolib` and the safeguard packages use only Go's standard library. `internal/modcheck` checks both rules.
+- Keep test accounts and recorded messages out of the test data.
+- After a change to the database, run the setup of the tables twice on a private copy, and compare the number of logins, rooms and messages.
+- Do not modify bridge-manager, and do not add zalo to `officialBridges`.
+- Do not feed the output of `mautrix-zalo -e` or `mautrix-zalo -g` to Beeper. The registration comes from `bbctl config --type bridgev2`. `bbctl run` does not support this bridge.
+- Do not run `bbctl proxy`, and do not pass `--address`.
+
+## Checks with a real account
+
+Offline tests can't show what Zalo really does. A feature counts as done only when it has been confirmed in both apps. The [roadmap](../ROADMAP.md) lists what is left.
+
+Only use an account and chats where you have permission to test. A second Android device helps, but is not required. Set up the bridge as in the [README](../README.md#set-up). Its data folder is outside the repository, so a live config can't be committed by accident.
+
+1. Make sure that no other copy is running and that no sign-in is in progress.
+2. Stop the old copy, wait until it has ended, and start the new one with `ZALO_CHAT_STREAM=1`.
+3. Compare the commit in the log with the one you built, and look for `CONNECTED`.
+4. Check with `bbctl whoami` that the state has left `STARTING`. Do not share the output of `bbctl whoami --raw`.
+5. Wait for one snapshot, at least 30 seconds. Look in the log for reconnect loops and failed Matrix requests, and use `!zalo sync-phone report` to look for messages that are still waiting.
+6. Send numbered messages in one direct chat and one group. Compare both apps, including messages from your own phone and messages sent while the bridge was stopped.
+7. Look at attachments in the app of the person who receives them before you say that a format works.
+8. Use `sync-phone here` and `sync-phone report` before you import more.
+
+To turn off the realtime connection, restart without `ZALO_CHAT_STREAM`. Saved work stays.
+
+## Containers
+
+No image is published.
+
+| File | Use |
+| --- | --- |
+| `Dockerfile` | Builds the bridge with `./build.sh` and creates the image. The Dockerfile does not build in a tree that has no `go.mod` |
+| `Dockerfile.ci` | Copies a program that was already built. It does not compile |
+| `docker-run.sh` | The start script in both images |
+
+```bash
 docker build -t mautrix-zalo .
 ```
 
-`docker-run.sh` is the entrypoint. It will not register a bridge. Mount a checked config at `/data/config.yaml`. The process uid in the image is 1337.
+`Dockerfile.ci` uses Alpine Linux. A program built on a system with glibc, such as Debian, Fedora or Arch, is not expected to start there. Build it on Alpine first.
 
-ffmpeg is omitted on purpose. This packaging does not convert stickers. `olm` stays in the image because the mautrix crypto stack links it.
+`docker-run.sh` does not register a bridge and does not call `bbctl`. It stops if `/data/config.yaml` is missing or not prepared, and ignores a `registration.yaml`. It creates `/data/logs` and starts the bridge as user ID 1337. For tests outside a container, `MAUTRIX_ZALO_DATA_DIR` and `MAUTRIX_ZALO_BINARY` change the data folder and the program.
+
+Both images contain FFmpeg for native videos and voice notes. They also contain `olm`, but the program does not need it: mautrix-go uses its own Go version unless it is built with the tag `libolm`.
+
+## What not to commit
+
+- `config.yaml`, `registration.yaml`, databases, logs and the program `mautrix-zalo`. `.gitignore` covers these names.
+- Zalo cookies, including `zpw_sek`. The session belongs in the bridge's database.
+- A pickle key. Create it on the command line, and never put a default into the repository.
+- The output of `bbctl whoami --raw` or `bbctl register`. Both contain tokens.
+- Account and chat IDs, real names and message text.
+
+`config/bbctl-bridgev2.example.yaml` is safe to commit. Every secret in it is a `PLACEHOLDER`, and the checker rejects the file. `scripts/merge_network_config.py` refuses to change anything in `config/`.

@@ -113,6 +113,39 @@ From Beeper, a bridge receives only an ordinary redaction. The Matrix event has 
 
 Both kinds of item get the ID `recall:<msgId>` in `zalo_inbox`. The same transaction records the target in `zalo_recall` and deletes its `zalo_phone_history` row. `only_me` marks a deletion for this account, which never counts as a recall. Later copies from the socket, the snapshot or the phone are checked against `zalo_recall` and skipped. A recall whose target is not in Beeper waits up to 30 minutes, in case a copy is already on its way, and then ends. Sync V2 recall records (types 36 and 33) are still skipped, because their target fields are not known.
 
+## Call signals
+
+The bridge announces an incoming call and does nothing else with it. No real call has been seen by the bridge yet. The fields below are the ones that Zalo's web client, `ctdozlite` and `zalo-for-linux` agree on, unless noted.
+
+A call signal is an item in the control queue (commands 601 and 603) with `content.act_type: "voip"`. `content.act` names the event, and `content.data` is an object or a JSON string.
+
+| | Direct call | Group call |
+| --- | --- | --- |
+| Starts to ring | `request` | `group_request` |
+| Call ID | `callId` | `id` |
+| Chat | `uidN`, the caller's user ID | `groupId` |
+| Caller | `uidN`; `uidFrom` is the same person's 32-bit ID | `hostCall`, a 32-bit ID. `partnerInfo[]` has the name |
+| This account | `uidTo` | `receiverId` |
+| Type | `params.extendData.callType` | `callType` (clients differ; the bridge follows `zalo-for-linux`) |
+| Time | `ts` | `ts` |
+
+`callType` 1 is video and 0 is voice. `params` and `extendData` can each be an object or a JSON string. For any other type the alert says only "Incoming call".
+
+A call is over after:
+
+- **Direct:** `cancel`, `end_call`, `reject`, `busy`, or `answer` with any status except 5. Status 5 is sent within a second of every incoming call and only means that a phone is ringing.
+- **Group:** `group_cancel` or `group_end_call` with a `fromId` of 0, the host or this account, or `group_answer` with 0 or this account. From anyone else, it means that one member left or joined.
+
+The bridge alerts when the ring is at most 60 seconds old, which is the web client's limit, and the call is not over or its own. A ring without a time, a call ID or a valid chat gets no alert. A control cursor is not kept across restarts, so the server can replay old signals. The message ID is `<chat>/call-<call ID>`, which makes a replay of the same call a duplicate.
+
+**Unsupported.** `ctdozlite` notes that some sessions get only a stub: `answer` with status 5 and no `extendData`. Nothing in a stub separates an incoming call from one that this account makes, so the bridge logs it and does not alert. A group that is not bridged yet gets no alert either.
+
+**Nothing is sent back.** Clients that can take calls report "ringing" (407, or 12439 for a group). `ctdozlite` stopped doing that because it kept the user's phone from joining the call. The bridge has no `/api/voicecall` request. Its socket writes pings, queue pulls and phone sync only, and a test checks that a call does not change them. It pulls the separate call queue (604) only if the server lists it.
+
+Because no real call has been seen, the debug log records shapes. `Zalo call signal` has the command, `act`, call ID, status and type codes, age, key names and, if a ring gets no alert, the reason. `First Zalo control of this kind` and `First Zalo frame of this kind without controls` appear once for anything else, in case a call arrives in another form. `Zalo control socket authenticated` lists the queues that the server offers. Names, user IDs, tokens, relay addresses and message content are not logged.
+
+The log entry arrives later as `chat.recommended` with `params` `{reason, isCaller, calltype, duration}`. It carries no call ID that is known, so it is not linked to the alert. A `recommened.misscall` was declined by this account if `isCaller` is 0 and `reason` is 3.
+
 ## Attachments
 
 Files can use dlfl.vn and redirects through flchat.vn to dlmd.me for anonymous HTTPS downloads. It receives no session headers. Outgoing files use 256000-byte chunks, file completion controls and a separate delivery request. Photos use the HD photo route. Voice and video keep their original bytes via the file route. The bridge checks sticker IDs against the catalog and image content before sending natively. Incoming stickers prefer verified animated assets and skip sprite sheets. Remaining fallbacks and test commands are listed in the README.

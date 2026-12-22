@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package connector
+
+import (
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+
+	"github.com/rs/zerolog"
+
+	"go.mau.fi/mautrix-zalo/pkg/phonesync"
+	"go.mau.fi/mautrix-zalo/pkg/zalolib"
+)
+
+// The call signal is known only from other clients, so its shape is logged at
+// debug level: commands, action codes, small numbers and key names. No other
+// value is logged, because the rest of a signal has names, relay addresses and
+// session keys.
+
+const (
+	shapeMaxKeys  = 60
+	shapeMaxKinds = 200
+)
+
+var (
+	shapeName   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,31}$`)
+	shapeNumber = regexp.MustCompile(`^-?[0-9]{1,4}$`)
+)
+
+// safeName returns a wire name that looks like an identifier.
+func safeName(v any) string {
+	s, ok := v.(string)
+	switch {
+	case !ok || s == "":
+		return ""
+	case !shapeName.MatchString(s):
+		return "(other)"
+	}
+	return s
+}
+
+// safeNumber returns a small code, and hides ids and anything else.
+func safeNumber(v any) string {
+	if v == nil {
+		return ""
+	}
+	if s := fmt.Sprint(v); shapeNumber.MatchString(s) {
+		return s
+	}
+	return "(other)"
+}
+
+// wireObject reads an object that Zalo may send as a JSON string.
+func wireObject(v any) map[string]any {
+	if s, ok := v.(string); ok {
+		var obj map[string]any
+		if json.Valid([]byte(s)) && decodeJSON([]byte(s), &obj) == nil {
+			return obj
+		}
+		return nil
+	}
+	obj, _ := v.(map[string]any)
+	return obj
+}
+
+func shapeKeys(obj map[string]any) []string {
+	keys := make([]string, 0, len(obj))
+	for key := range obj {
+		if key = safeName(key); key == "" {
+			key = "(other)"
+		}
+		keys = append(keys, key)
+	}
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	return keys[:min(len(keys), shapeMaxKeys)]
+}
+
+// addCallShape describes a voip control without its private values.
+func addCallShape(log *zerolog.Event, ctrl map[string]any) {
+	content := wireObject(ctrl["content"])
+	data := wireObject(content["data"])
+	log.Str("act", safeName(content["act"])).Strs("data_keys", shapeKeys(data))
+	callType := data["callType"]
+	for _, name := range []string{"params", "extraData"} {
+		obj := wireObject(data[name])
+		if obj == nil {
+			continue
+		}
+		log.Strs(name+"_keys", shapeKeys(obj))
+		if extend := wireObject(obj["extendData"]); extend != nil {
+			log.Strs("extend_data_keys", shapeKeys(extend))
+			if callType == nil {
+				callType = extend["callType"]
+			}
+		}
+		if status := safeNumber(obj["status"]); status != "" {
+			log.Str(name+"_status", status)
+		}
+	}
+	if raw := safeNumber(callType); raw != "" {
+		log.Str("raw_call_type", raw)
+	}
+	if status := safeNumber(data["status"]); status != "" {
+		log.Str("status", status)
+	}
+}
+
+// frameTrace logs the first frame of each kind that is not a call signal, in
+// case a call arrives in a form that the other clients do not know. One runner
+// uses it from its read loop only.
+type frameTrace map[string]struct{}
+
+func (t frameTrace) first(kind string) bool {
+	if _, ok := t[kind]; ok || len(t) >= shapeMaxKinds {
+		return false
+	}
+	t[kind] = struct{}{}
+	return true
+}
+
+func (t frameTrace) log(log *zerolog.Logger, evt phonesync.Event, controls []any) {
+	route := zalolib.RouteEvent(evt.Cmd)
+	if route != zalolib.EventControl && route != zalolib.EventUnknown {
+		return
+	}
+	if len(controls) == 0 {
+		if t.first(fmt.Sprintf("%d/%d", evt.Cmd, evt.SubCmd)) {
+			log.Debug().Uint16("cmd", evt.Cmd).Uint8("sub_cmd", evt.SubCmd).
+				Strs("frame_keys", shapeKeys(evt.Payload)).Strs("data_keys", shapeKeys(wireObject(evt.Payload["data"]))).
+				Msg("First Zalo frame of this kind without controls")
+		}
+		return
+	}
+	for _, item := range controls {
+		ctrl, _ := item.(map[string]any)
+		content := wireObject(ctrl["content"])
+		kind, act := safeName(content["act_type"]), safeName(content["act"])
+		if kind == "voip" || !t.first(fmt.Sprintf("%d %s %s", evt.Cmd, kind, act)) {
+			continue
+		}
+		log.Debug().Uint16("cmd", evt.Cmd).Str("act_type", kind).Str("act", act).
+			Strs("content_keys", shapeKeys(content)).Msg("First Zalo control of this kind")
+	}
+}

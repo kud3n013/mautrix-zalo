@@ -12,3 +12,8 @@ poll_interval_seconds: 30
 # Zalo PC does. Approve the request on the phone. You can also run the
 # `sync-phone` command at any time.
 phone_sync_on_login: true
+
+# Post a message in the chat when someone calls you on Zalo, so that Beeper
+# notifies you. The call itself can only be answered in the Zalo app. Turn this
+# off if your phone already rings and you do not want a second notification.
+call_start_notices: true

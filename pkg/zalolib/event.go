@@ -625,13 +625,17 @@ func ParseReactions(raw json.RawMessage, selfUID string) (LastMsgsBatch, error) 
 
 // LiveNotice is a chat.recommended content object turned into a notice.
 // Params is the other user's id for recommened.user. DurationSeconds is
-// content.duration, falling back to params.duration.
+// content.duration, falling back to params.duration. The Call fields
+// come from a call's params and are empty if Zalo did not state them.
 type LiveNotice struct {
 	Action          string
 	Params          string
 	Title           string
 	Description     string
 	DurationSeconds *float64
+	CallType        string `json:",omitempty"`
+	CallOutgoing    bool   `json:",omitempty"`
+	CallDeclined    bool   `json:",omitempty"` // By this account.
 }
 
 // LiveMessage is one routed get-last-msgs item. ConversationID is the peer
@@ -1072,6 +1076,7 @@ func classifyRecommended(msg *LiveMessage, obj map[string]json.RawMessage) {
 		msg.Notice = notice
 	case IsCallAction(action):
 		msg.Kind = LiveKindCall
+		notice.readCall(contentObject(params))
 		if d, ok := jsonNumber(obj["duration"]); ok && d >= 0 {
 			notice.DurationSeconds = &d
 		} else if p := contentObject(params); p != nil {

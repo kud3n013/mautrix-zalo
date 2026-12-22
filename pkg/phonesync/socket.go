@@ -368,8 +368,12 @@ func (s *Socket) runOnce(ctx context.Context, endpoint int) (time.Duration, erro
 				cursors[k] = v
 			}
 			s.mu.Unlock()
-			s.log.Debug().Msg("Zalo control socket authenticated")
 			queues := socketQueues(auth, s.saveChat != nil)
+			cmds := make([]uint16, len(queues))
+			for i, q := range queues {
+				cmds[i] = q.cmd
+			}
+			s.log.Debug().Uints16("queues", cmds).Msg("Zalo control socket authenticated")
 			for _, q := range queues {
 				if zalolib.RouteEvent(q.cmd) == zalolib.EventChat {
 					pending[q] = true

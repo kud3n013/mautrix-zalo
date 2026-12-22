@@ -407,10 +407,14 @@ func TestLiveNotices(t *testing.T) {
 	d := 125.0
 	cases := map[string]zalolib.LiveMessage{
 		"👤 Friend request from Cid (Zalo user 8008)": {Kind: zalolib.LiveKindFriendRequest, Notice: &zalolib.LiveNotice{Action: zalolib.ActionFriendRequest, Params: "8008", Title: "Cid"}},
-		"📞 Call (2:05)":          {Kind: zalolib.LiveKindCall, Notice: &zalolib.LiveNotice{Action: zalolib.ActionCallTime, DurationSeconds: &d}},
-		"📞 Missed call":          {Kind: zalolib.LiveKindCall, Notice: &zalolib.LiveNotice{Action: zalolib.ActionMissCall}},
-		"📞 Outgoing call (2:05)": {Kind: zalolib.LiveKindCall, Notice: &zalolib.LiveNotice{Action: zalolib.ActionCalling, DurationSeconds: &d}},
-		"📞 Incoming call":        {Kind: zalolib.LiveKindCall, Notice: &zalolib.LiveNotice{Action: zalolib.ActionReceiveCall}},
+		"📞 Call (2:05)":                                       {Kind: zalolib.LiveKindCall, Notice: &zalolib.LiveNotice{Action: zalolib.ActionCallTime, DurationSeconds: &d}},
+		"📞 Missed call":                                       {Kind: zalolib.LiveKindCall, Notice: &zalolib.LiveNotice{Action: zalolib.ActionMissCall}},
+		"📞 Outgoing call (2:05)":                              {Kind: zalolib.LiveKindCall, Notice: &zalolib.LiveNotice{Action: zalolib.ActionCalling, DurationSeconds: &d}},
+		"📞 Incoming call":                                     {Kind: zalolib.LiveKindCall, Notice: &zalolib.LiveNotice{Action: zalolib.ActionReceiveCall}},
+		"📞 Video call (2:05)":                                 {Kind: zalolib.LiveKindCall, Notice: &zalolib.LiveNotice{Action: zalolib.ActionCallTime, DurationSeconds: &d, CallType: zalolib.CallTypeVideo}},
+		"📞 Missed voice call":                                 {Kind: zalolib.LiveKindCall, Notice: &zalolib.LiveNotice{Action: zalolib.ActionMissCall, DurationSeconds: new(float64), CallType: zalolib.CallTypeVoice}},
+		"📞 Declined video call":                               {Kind: zalolib.LiveKindCall, Notice: &zalolib.LiveNotice{Action: zalolib.ActionMissCall, CallType: zalolib.CallTypeVideo, CallDeclined: true}},
+		"📞 Outgoing voice call, not answered":                 {Kind: zalolib.LiveKindCall, Notice: &zalolib.LiveNotice{Action: zalolib.ActionMissCall, CallType: zalolib.CallTypeVoice, CallOutgoing: true}},
 		"Unsupported Zalo message: message type chat.sticker": {Kind: zalolib.LiveKindUnsupported, WireType: "chat.sticker", Unsupported: "message type chat.sticker"},
 	}
 	for want, msg := range cases {

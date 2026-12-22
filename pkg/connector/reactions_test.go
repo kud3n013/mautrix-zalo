@@ -77,16 +77,16 @@ func reactionClient(t *testing.T, replies ...string) (*ZaloClient, *[]reactionRe
 	return c, &got
 }
 
-func reactTo(t *testing.T, c *ZaloClient, chat, message, emoji string, old *database.Reaction) error {
+func reactTo(t *testing.T, c *ZaloClient, chat, message, emoji string) error {
 	t.Helper()
-	msg := &bridgev2.MatrixReaction{TargetMessage: &database.Message{ID: networkid.MessageID(chat + "/" + message)}, ReactionToOverride: old}
+	msg := &bridgev2.MatrixReaction{TargetMessage: &database.Message{ID: networkid.MessageID(chat + "/" + message)}}
 	msg.Portal = &bridgev2.Portal{Portal: &database.Portal{PortalKey: networkid.PortalKey{ID: networkid.PortalID(chat)}}}
 	msg.Content = &event.ReactionEventContent{RelatesTo: event.RelatesTo{Key: emoji}}
 	pre, err := c.PreHandleMatrixReaction(t.Context(), msg)
 	if err != nil {
 		return err
 	}
-	if pre.SenderID != c.remoteUserID || pre.EmojiID != "" || pre.MaxReactions != 1 {
+	if pre.SenderID != c.remoteUserID || pre.EmojiID == "" || pre.MaxReactions != 0 {
 		t.Fatalf("%+v", pre)
 	}
 	msg.PreHandleResp = &pre
@@ -102,7 +102,7 @@ func TestSendReactionRequests(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := reactTo(t, c, "2002", "555", "👍🏽", nil); err != nil {
+	if err := reactTo(t, c, "2002", "555", "👍🏽"); err != nil {
 		t.Fatal(err)
 	}
 	first := (*got)[0]
@@ -110,33 +110,33 @@ func TestSendReactionRequests(t *testing.T) {
 	if first.path != "/api/message/reaction" || first.body["toid"] != "2002" || first.body["grid"] != nil || len(first.list) != 1 || !reflect.DeepEqual(first.list[0], want) {
 		t.Fatalf("%+v", first)
 	}
-	// Changing a reaction clears the old one in the same request.
-	if err := reactTo(t, c, "g77", "900", "❤️", &database.Reaction{Emoji: "👍"}); err != nil {
+	// Another reaction is added next to the first one.
+	if err := reactTo(t, c, "g77", "900", "❤️"); err != nil {
 		t.Fatal(err)
 	}
 	second := (*got)[1]
-	if second.path != "/api/group/reaction" || second.body["grid"] != "77" || second.body["toid"] != nil || second.body["imei"] == nil || len(second.list) != 2 ||
-		second.list[0]["rType"] != -1.0 || second.list[0]["rIcon"] != "" || second.list[1]["rIcon"] != "/-heart" {
+	if second.path != "/api/group/reaction" || second.body["grid"] != "77" || second.body["toid"] != nil || second.body["imei"] == nil || len(second.list) != 1 || second.list[0]["rIcon"] != "/-heart" {
 		t.Fatalf("%+v", second)
 	}
-	remove := &bridgev2.MatrixReactionRemove{TargetReaction: &database.Reaction{MessageID: "2002/client:4:2002:1766000000003"}}
-	remove.Portal = &bridgev2.Portal{Portal: &database.Portal{PortalKey: networkid.PortalKey{ID: "2002"}}}
-	if err := c.HandleMatrixReactionRemove(t.Context(), remove); err != nil {
+	portal := &bridgev2.Portal{Portal: &database.Portal{PortalKey: networkid.PortalKey{ID: "2002"}}}
+	// Zalo clears everything at once, so the kept reaction follows in order.
+	stored := []*database.Reaction{{EmojiID: ":>"}, {EmojiID: "/-heart"}, {EmojiID: "/-strong"}}
+	if err := c.sendReactions(t.Context(), portal, "2002/client:4:2002:1766000000003", removeReaction(stored, "/-heart")); err != nil {
 		t.Fatal(err)
 	}
 	third := (*got)[2]
 	target := third.list[0]["rMsg"].([]any)[0].(map[string]any)
-	if third.list[0]["rType"] != -1.0 || target["gMsgID"] != "" || target["cMsgID"] != 1766000000003.0 {
+	if len(third.list) != 3 || third.list[0]["rType"] != -1.0 || third.list[0]["rIcon"] != "" || third.list[1]["rIcon"] != "/-strong" || third.list[2]["rIcon"] != ":>" || target["gMsgID"] != "" || target["cMsgID"] != 1766000000003.0 {
 		t.Fatalf("%+v", third)
 	}
 }
 
 func TestSendReactionRefusals(t *testing.T) {
 	c, got := reactionClient(t)
-	if err := reactTo(t, c, "2002", "555", "🎉", nil); !errors.Is(err, errReactionUnsupported) {
+	if err := reactTo(t, c, "2002", "555", "🎉"); !errors.Is(err, errReactionUnsupported) {
 		t.Fatal(err)
 	}
-	if err := reactTo(t, c, "2002", "555", "👍", nil); !errors.Is(err, errReactionNoTarget) {
+	if err := reactTo(t, c, "2002", "555", "👍"); !errors.Is(err, errReactionNoTarget) {
 		t.Fatal(err)
 	}
 	if len(*got) != 0 {
@@ -147,7 +147,7 @@ func TestSendReactionRefusals(t *testing.T) {
  VALUES ($1,'$e','2002','!r','@u','',1766000000009,'m.text','','done','556')`, string(c.login.ID)); err != nil {
 		t.Fatal(err)
 	}
-	if err := reactTo(t, c, "2002", "556", "👍", nil); err != nil || len(*got) != 1 {
+	if err := reactTo(t, c, "2002", "556", "👍"); err != nil || len(*got) != 1 {
 		t.Fatal(err)
 	}
 }
@@ -166,7 +166,7 @@ func TestSendReactionRetriesOnlyBusy(t *testing.T) {
 		if _, err := canonicalMessageID(t.Context(), c.connector.delivery.db, string(c.login.ID), "2002", "2002", "17", "555"); err != nil {
 			t.Fatal(err)
 		}
-		err := reactTo(t, c, "2002", "555", "👍", nil)
+		err := reactTo(t, c, "2002", "555", "👍")
 		if (err == nil) != tc.ok || len(*got) != tc.calls {
 			t.Fatalf("%v: %d calls, %v", tc.replies, len(*got), err)
 		}
@@ -285,5 +285,42 @@ func TestIncomingReactionTargets(t *testing.T) {
 	}
 	if !strings.HasPrefix(echo.ID(), zalolib.ReactionIDPrefix) {
 		t.Fatal(echo.ID())
+	}
+}
+
+func TestUpgradeReactionsKeepsOneRowPerEmoji(t *testing.T) {
+	db, err := dbutil.NewWithDialect(t.TempDir()+"/up.db", "sqlite3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.RawDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = db.Close() })
+	c, _, _ := newTestHistoryClient(t)
+	br := bridgev2.NewBridge("test", db, zerolog.Nop(), nil, &retryMatrix{bot: &faultDownload{}}, c.connector, func(*bridgev2.Bridge) bridgev2.CommandProcessor { return nil })
+	ctx := t.Context()
+	if err = br.DB.Upgrade(ctx); err != nil {
+		t.Fatal(err)
+	}
+	key := networkid.PortalKey{ID: "2002", Receiver: "9999"}
+	if err = br.DB.Portal.Insert(ctx, &database.Portal{BridgeID: "test", PortalKey: key, MXID: "!r:test"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = br.GetGhostByID(ctx, "2002"); err != nil {
+		t.Fatal(err)
+	}
+	if err = br.DB.Message.Insert(ctx, &database.Message{BridgeID: "test", ID: "2002/5", MXID: "$m", Room: key, SenderID: "2002", SenderMXID: "@g:test", Timestamp: time.UnixMilli(1)}); err != nil {
+		t.Fatal(err)
+	}
+	if err = br.DB.Reaction.Upsert(ctx, &database.Reaction{BridgeID: "test", Room: key, MessageID: "2002/5", SenderID: "2002", SenderMXID: "@g:test", MXID: "$r", Emoji: "❤️", Timestamp: time.UnixMilli(2)}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err = upgradeReactions(ctx, db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all, err := br.DB.Reaction.GetAllToMessageBySender(ctx, "9999", "2002/5", "2002")
+	if err != nil || len(all) != 1 || all[0].EmojiID != "/-heart" || all[0].Emoji != "" || all[0].MXID != "$r" {
+		t.Fatalf("%+v %v", all, err)
 	}
 }

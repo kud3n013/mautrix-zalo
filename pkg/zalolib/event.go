@@ -579,6 +579,11 @@ func ReactionForEmoji(emoji string) (LiveReaction, bool) {
 	return LiveReaction{}, false
 }
 
+// ReactionForIcon looks up one of the six reactions by its Zalo token.
+func ReactionForIcon(icon string) (LiveReaction, bool) {
+	return ReactionForEmoji(reactionEmoji[icon])
+}
+
 // ReactionIDPrefix keeps reaction event ids apart from message ids. Zalo
 // numbers them in a separate sequence.
 const ReactionIDPrefix = "reaction:"

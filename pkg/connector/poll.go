@@ -423,22 +423,35 @@ func (c *ZaloClient) reactionEvent(msg zalolib.LiveMessage, targetID networkid.M
 	if err != nil {
 		return nil, err
 	}
-	evtType := bridgev2.RemoteEventReaction
+	meta := simplevent.EventMeta{
+		Type:      bridgev2.RemoteEventReaction,
+		PortalKey: portalKey,
+		Sender:    sender,
+		Timestamp: liveTime(msg.TimestampMillis),
+		LogContext: func(log zerolog.Context) zerolog.Context {
+			return log.Str("chat_id", msg.ConversationID).Str("reaction_id", msg.ID()).Str("target_id", string(targetID))
+		},
+	}
 	if msg.Reaction.Remove {
-		evtType = bridgev2.RemoteEventReactionRemove
+		// Zalo's remove clears every reaction this person added.
+		meta.Type = bridgev2.RemoteEventReactionSync
+		return &simplevent.ReactionSync{
+			EventMeta:     meta,
+			TargetMessage: targetID,
+			Reactions: &bridgev2.ReactionSyncData{Users: map[networkid.UserID]*bridgev2.ReactionSyncUser{
+				sender.Sender: {HasAllReactions: true},
+			}},
+		}, nil
+	}
+	reaction, ok := zalolib.ReactionForEmoji(msg.Reaction.Emoji)
+	if !ok {
+		return nil, errReactionUnsupported
 	}
 	return &simplevent.Reaction{
-		EventMeta: simplevent.EventMeta{
-			Type:      evtType,
-			PortalKey: portalKey,
-			Sender:    sender,
-			Timestamp: liveTime(msg.TimestampMillis),
-			LogContext: func(log zerolog.Context) zerolog.Context {
-				return log.Str("chat_id", msg.ConversationID).Str("reaction_id", msg.ID()).Str("target_id", string(targetID))
-			},
-		},
+		EventMeta:     meta,
 		TargetMessage: targetID,
-		Emoji:         msg.Reaction.Emoji,
+		EmojiID:       networkid.EmojiID(reaction.Icon),
+		Emoji:         reaction.Emoji,
 	}, nil
 }
 

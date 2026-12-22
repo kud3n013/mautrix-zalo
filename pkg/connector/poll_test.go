@@ -232,20 +232,27 @@ func TestLiveReactionsAddRemoveAndCliFallback(t *testing.T) {
 	wants := []want{
 		{bridgev2.RemoteEventReaction, "2002", "2002/555", "❤️", "2002", false},
 		{bridgev2.RemoteEventReaction, "2002", "2002/555", "👍", "1001", true},
-		{bridgev2.RemoteEventReactionRemove, "2002", "2002/555", "", "2002", false},
+		{bridgev2.RemoteEventReactionSync, "2002", "2002/555", "", "2002", false},
 		{bridgev2.RemoteEventReaction, "g7007", "g7007/900", "😮", "8008", false},
 	}
 	for i, evt := range events {
+		w := wants[i]
+		if clear, ok := evt.(*simplevent.ReactionSync); ok {
+			user := clear.Reactions.Users[w.sender]
+			if clear.Type != w.typ || clear.TargetMessage != w.target || clear.Reactions.HasAllUsers || len(clear.Reactions.Users) != 1 || user == nil || !user.HasAllReactions || len(user.Reactions) != 0 {
+				t.Fatalf("clear = %+v", clear)
+			}
+			continue
+		}
 		r, ok := evt.(*simplevent.Reaction)
 		if !ok {
 			t.Fatalf("event %d is %T", i, evt)
 		}
-		w := wants[i]
 		if r.Type != w.typ || r.PortalKey.ID != w.portal || r.TargetMessage != w.target || r.Emoji != w.emoji || r.Sender.Sender != w.sender || r.Sender.IsFromMe != w.fromMe {
 			t.Fatalf("reaction %d = %+v target %s emoji %q, want %+v", i, r.EventMeta.Type, r.TargetMessage, r.Emoji, w)
 		}
-		if r.EmojiID != "" {
-			t.Fatalf("reaction %d emoji id %q: Zalo keeps one reaction per user", i, r.EmojiID)
+		if got, ok := zalolib.ReactionForIcon(string(r.EmojiID)); !ok || got.Emoji != w.emoji {
+			t.Fatalf("reaction %d emoji id %q: a person can add several", i, r.EmojiID)
 		}
 		if r.CreatePortal {
 			t.Fatalf("reaction %d creates a portal", i)

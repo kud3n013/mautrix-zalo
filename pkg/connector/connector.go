@@ -72,6 +72,9 @@ func (z *ZaloConnector) Start(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		if err = upgradeReactions(ctx, z.Bridge.DB.Database); err != nil {
+			return err
+		}
 	}
 	if proc, ok := z.Bridge.Commands.(*commands.Processor); ok {
 		proc.AddHandlers(phoneSyncCommand, historyRepairCommand)

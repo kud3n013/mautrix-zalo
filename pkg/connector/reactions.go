@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"go.mau.fi/mautrix-zalo/pkg/zalolib"
+	"go.mau.fi/util/dbutil"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
@@ -64,8 +66,9 @@ func (c *ZaloClient) PreHandleMatrixReaction(_ context.Context, msg *bridgev2.Ma
 	if !ok {
 		return bridgev2.MatrixReactionPreResponse{}, errReactionUnsupported
 	}
-	// Store the canonical emoji so Zalo's echo is recognized as a duplicate.
-	return bridgev2.MatrixReactionPreResponse{SenderID: c.remoteUserID, Emoji: reaction.Emoji, MaxReactions: 1}, nil
+	// Both sides allow several different reactions per person, so each one is
+	// stored under its own id.
+	return bridgev2.MatrixReactionPreResponse{SenderID: c.remoteUserID, EmojiID: networkid.EmojiID(reaction.Icon), Emoji: reaction.Emoji}, nil
 }
 
 func (c *ZaloClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.MatrixReaction) (*database.Reaction, error) {
@@ -73,18 +76,47 @@ func (c *ZaloClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 	if !ok {
 		return nil, errReactionUnsupported
 	}
-	var list []outgoingReaction
-	// Zalo adds a second reaction next to the first, while Beeper replaces it.
-	// Clear and set in one request so the message is never left without one.
-	if msg.ReactionToOverride != nil {
-		list = append(list, outgoingReaction{Type: zalolib.ReactionRemove})
-	}
-	list = append(list, outgoingReaction{Icon: reaction.Icon, Type: reaction.Type})
-	return &database.Reaction{}, c.sendReactions(ctx, msg.Portal, msg.TargetMessage.ID, list)
+	return &database.Reaction{}, c.sendReactions(ctx, msg.Portal, msg.TargetMessage.ID, []outgoingReaction{{Icon: reaction.Icon, Type: reaction.Type}})
 }
 
+// HandleMatrixReactionRemove removes one reaction. Zalo can only clear all of
+// a person's reactions, so the others are added back in the same request.
 func (c *ZaloClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridgev2.MatrixReactionRemove) error {
-	return c.sendReactions(ctx, msg.Portal, msg.TargetReaction.MessageID, []outgoingReaction{{Type: zalolib.ReactionRemove}})
+	if c == nil || c.login == nil || c.login.Bridge == nil {
+		return ErrNotImplemented
+	}
+	old := msg.TargetReaction
+	all, err := c.login.Bridge.DB.Reaction.GetAllToMessageBySender(ctx, old.Room.Receiver, old.MessageID, old.SenderID)
+	if err != nil {
+		return err
+	}
+	return c.sendReactions(ctx, msg.Portal, old.MessageID, removeReaction(all, old.EmojiID))
+}
+
+func removeReaction(all []*database.Reaction, removed networkid.EmojiID) []outgoingReaction {
+	list := []outgoingReaction{{Type: zalolib.ReactionRemove}}
+	// The query returns the newest first.
+	for _, other := range slices.Backward(all) {
+		if other.EmojiID == removed {
+			continue
+		}
+		if reaction, ok := zalolib.ReactionForIcon(string(other.EmojiID)); ok {
+			list = append(list, outgoingReaction{Icon: reaction.Icon, Type: reaction.Type})
+		}
+	}
+	return list
+}
+
+// upgradeReactions gives reactions stored by the one-per-person version their
+// own ids, so they aren't added a second time.
+func upgradeReactions(ctx context.Context, db *dbutil.Database) error {
+	for _, emoji := range zalolib.SupportedReactions() {
+		reaction, _ := zalolib.ReactionForEmoji(emoji)
+		if _, err := db.Exec(ctx, "UPDATE reaction SET emoji_id=$1, emoji='' WHERE emoji_id='' AND emoji=$2", reaction.Icon, emoji); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *ZaloClient) sendReactions(ctx context.Context, portal *bridgev2.Portal, message networkid.MessageID, list []outgoingReaction) error {

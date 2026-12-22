@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"mime"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,25 +42,26 @@ type liveDoFunc func(context.Context, netpolicy.Request) (netpolicy.Response, er
 
 // liveSession owns one authenticated Zalo PC session and its service map.
 type liveSession struct {
-	uploads      mediaCompletions
-	mu           sync.RWMutex
-	do           liveDoFunc
-	avatarDo     liveDoFunc
-	cookies      map[string]string
-	meta         SessionMetadata
-	account      RemoteAccount
-	secret       []byte
-	users        map[string]RemoteUser
-	profile      zalolib.Profile
-	profiles     map[string]zalolib.Profile
-	avatarURLs   map[string]string
-	avatarBytes  []byte
-	avatarMIME   string
-	avatarURL    string
-	imei         string
-	computerName string
-	pollState    longPollState
-	pollThreads  []string
+	uploads       mediaCompletions
+	mu            sync.RWMutex
+	do            liveDoFunc
+	avatarDo      liveDoFunc
+	cookies       map[string]string
+	meta          SessionMetadata
+	account       RemoteAccount
+	secret        []byte
+	users         map[string]RemoteUser
+	profile       zalolib.Profile
+	profiles      map[string]zalolib.Profile
+	avatarURLs    map[string]string
+	profileMisses map[string]time.Time
+	avatarBytes   []byte
+	avatarMIME    string
+	avatarURL     string
+	imei          string
+	computerName  string
+	pollState     longPollState
+	pollThreads   []string
 
 	// Distinct chat IDs from the latest successful snapshot.
 	receiptThreads []string
@@ -995,7 +997,50 @@ func (s *liveSession) loadFriendProfiles(ctx context.Context, userIDs []string) 
 		}
 		s.users[userID] = user
 	}
+	if s.profileMisses == nil {
+		s.profileMisses = make(map[string]time.Time)
+	}
+	for _, id := range ids {
+		if _, known := s.users[id]; known {
+			delete(s.profileMisses, id)
+		} else {
+			s.profileMisses[id] = time.Now()
+		}
+	}
 	s.mu.Unlock()
+	return nil
+}
+
+const (
+	profileBatchSize = 50
+	profileMissTTL   = 10 * time.Minute
+)
+
+func (s *liveSession) profileMissedRecently(userID string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	at, ok := s.profileMisses[userID]
+	return ok && time.Since(at) < profileMissTTL
+}
+
+// LoadUsers fetches unknown profiles together. Importing a group otherwise
+// asks for its members one at a time, and Zalo answers with error 221 (too
+// many requests), which leaves them without names.
+func (s *liveSession) LoadUsers(ctx context.Context, userIDs []string) error {
+	var missing []string
+	s.mu.RLock()
+	for _, id := range userIDs {
+		at, missed := s.profileMisses[id]
+		if _, known := s.users[id]; !known && (!missed || time.Since(at) >= profileMissTTL) {
+			missing = append(missing, id)
+		}
+	}
+	s.mu.RUnlock()
+	for batch := range slices.Chunk(missing, profileBatchSize) {
+		if err := s.loadFriendProfiles(ctx, batch); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -1031,6 +1076,9 @@ func (s *liveSession) GetUser(ctx context.Context, userID string) (RemoteUser, e
 	s.mu.RLock()
 	user, ok := s.users[userID]
 	s.mu.RUnlock()
+	if !ok && s.profileMissedRecently(userID) {
+		return RemoteUser{}, fmt.Errorf("zalo: user %s not found", userID)
+	}
 	if !ok {
 		if err := s.loadFriendProfiles(ctx, []string{userID}); err != nil {
 			return RemoteUser{}, err

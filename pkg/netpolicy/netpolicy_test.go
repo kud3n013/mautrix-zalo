@@ -5,6 +5,8 @@ package netpolicy
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -322,5 +324,38 @@ func TestGroupFileRedirects(t *testing.T) {
 	}
 	if client.CheckRedirect(via[0], append(via, via[0])) == nil {
 		t.Fatal("unbounded redirects")
+	}
+}
+
+func TestHostNotFoundExcludesOutages(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{&net.DNSError{IsNotFound: true}, true},
+		{fmt.Errorf("get: %w", &net.OpError{Op: "dial", Err: &net.DNSError{IsNotFound: true}}), true},
+		{&net.DNSError{IsTimeout: true}, false},
+		{&net.DNSError{IsTemporary: true}, false},
+		{io.EOF, false},
+		{nil, false},
+	} {
+		if got := HostNotFound(tc.err); got != tc.want {
+			t.Fatal(tc, got)
+		}
+	}
+	down := Policy{AllowZalo: true, Dial: func(context.Context, string, string) (net.Conn, error) { return nil, io.EOF }}
+	if down.Reachable(t.Context()) {
+		t.Fatal("reported an outage as reachable")
+	}
+	up := Policy{AllowZalo: true, Dial: func(_ context.Context, _, addr string) (net.Conn, error) {
+		if addr != "chat.zalo.me:443" {
+			t.Fatal(addr)
+		}
+		a, b := net.Pipe()
+		_ = b.Close()
+		return a, nil
+	}}
+	if !up.Reachable(t.Context()) {
+		t.Fatal("reported a working connection as an outage")
 	}
 }

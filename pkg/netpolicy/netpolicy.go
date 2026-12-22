@@ -119,6 +119,29 @@ func (p Policy) DialContext(ctx context.Context, network, addr string) (net.Conn
 	return d.DialContext(ctx, network, net.JoinHostPort(host, port))
 }
 
+// referenceHost is a Zalo service that every working session needs.
+const referenceHost = "chat.zalo.me"
+
+// Reachable reports whether Zalo can be dialed right now. It separates one
+// broken CDN host from an outage on this machine.
+func (p Policy) Reachable(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, err := p.DialContext(ctx, "tcp", net.JoinHostPort(referenceHost, "443"))
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// HostNotFound reports whether err says that a host name does not exist, as
+// opposed to a resolver timeout or a server failure.
+func HostNotFound(err error) bool {
+	var dns *net.DNSError
+	return errors.As(err, &dns) && dns.IsNotFound && !dns.IsTimeout
+}
+
 func exactLoopback(host string) bool {
 	// Compare the literal text. net.ParseIP accepts IPv4-mapped forms such as
 	// ::ffff:127.0.0.1, and those must not count as loopback.
@@ -234,7 +257,8 @@ func (p Policy) checkRequest(r *http.Request) error {
 var videoEdge = regexp.MustCompile(`^video-stal-[0-9]+(-[a-z0-9]+)*[.]mdchat[.]me$`)
 
 // IsZaloFileHost identifies Zalo's file service as observed on upload
-// completion and in the desktop file client.
+// completion and in the desktop file client. Old history links on dlfl.me are
+// left out: sampled files were all gone and its servers mostly time out.
 func IsZaloFileHost(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
 	if strings.HasSuffix(host, ".mdchat.me") {

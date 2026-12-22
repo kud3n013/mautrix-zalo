@@ -93,6 +93,7 @@ func (c *ZaloClient) FetchMessages(ctx context.Context, params bridgev2.FetchMes
 			rows = rows[len(rows)-limit:]
 		}
 		page := &historyPage{}
+		c.loadHistorySenders(ctx, rows)
 		for i := range rows {
 			msg, err := c.historyBackfillMessage(ctx, params.Portal, rows[i], page)
 			if ctx.Err() != nil {
@@ -168,6 +169,7 @@ func (c *ZaloClient) fetchCatchup(ctx context.Context, store *historyStore, port
 	}
 	resp := &bridgev2.FetchMessagesResponse{Forward: true, AggressiveDeduplication: true}
 	page := &historyPage{}
+	c.loadHistorySenders(ctx, rows)
 	for _, row := range rows {
 		msg, err := c.historyBackfillMessage(ctx, portal, row, page)
 		if err != nil {
@@ -222,6 +224,7 @@ func (c *ZaloClient) fetchOlder(ctx context.Context, store *historyStore, loginI
 	}
 	converted := make([]*bridgev2.BackfillMessage, 0, len(rows))
 	page := &historyPage{queued: params.Task != nil}
+	c.loadHistorySenders(ctx, rows)
 	// Work backwards from the cursor. Only commit the contiguous newer
 	// suffix if a queued transfer fails, leaving the failed row on the next page.
 	for i := len(rows) - 1; i >= 0; i-- {
@@ -330,9 +333,10 @@ func (c *ZaloClient) historyBackfillMessage(ctx context.Context, portal *bridgev
 		}
 	}
 	part, err := page.transfer(ctx, up, portalRoomID(portal), row, c.mediaFetch(row.StickerCatID, row.StickerID))
-	if err != nil && (page.queued || !errors.Is(err, errHistoryTransfer)) {
+	if err != nil && (!errors.Is(err, errHistoryTransfer) || page.queued && !(page.download && c.historyFailures.giveUp(ctx, row))) {
 		return nil, err
 	}
+	c.historyFailures.clear(row)
 	sentAt := unixMillis(row.Timestamp)
 	return &bridgev2.BackfillMessage{
 		ConvertedMessage: &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}},
@@ -526,6 +530,13 @@ var errLiveMediaTooLarge = errors.New("zalo: media is larger than the bridge lim
 var liveMediaFetch mediaFetcher = func(ctx context.Context, rawURL string) ([]byte, string, error) {
 	policy := netpolicy.Policy{AllowZalo: true, AllowZaloFiles: true, Timeout: 2 * time.Minute, MaxBodyBytes: maxLiveMediaBytes + 1}
 	resp, err := fetchMediaWithRetry(ctx, rawURL, policy.Do)
+	if netpolicy.HostNotFound(err) && zaloReachable(ctx) {
+		// Ask again after proving the network works, so an answer from a
+		// resolver that was still coming up cannot discard an attachment.
+		if resp, err = policy.Do(ctx, netpolicy.Request{Method: "GET", URL: rawURL}); netpolicy.HostNotFound(err) {
+			return nil, "", &mediaDownloadError{reason: downloadHostGone}
+		}
+	}
 	if err != nil {
 		return nil, "", &mediaDownloadError{reason: downloadFailureReason(err)}
 	}
@@ -553,7 +564,12 @@ type mediaDownloadError struct {
 const (
 	downloadTimeout     = "timeout"
 	downloadInterrupted = "interrupted"
+	// Zalo retires numbered CDN hosts. Their links can never work again.
+	downloadHostGone = "host no longer exists"
 )
+
+// zaloReachable is replaced in tests, which must not dial.
+var zaloReachable = netpolicy.Policy{AllowZalo: true}.Reachable
 
 func (e *mediaDownloadError) Error() string { return "zalo: media download: " + e.reason }
 

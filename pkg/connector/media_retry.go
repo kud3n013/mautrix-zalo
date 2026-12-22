@@ -7,6 +7,9 @@ import (
 	"errors"
 	"io"
 	"net"
+	"net/url"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -122,6 +125,52 @@ var errHistoryTransfer = errors.New("zalo: temporary attachment transfer failure
 type historyPage struct {
 	queued bool
 	waited time.Duration
+	// download is set when Zalo, not Matrix, failed the last transfer.
+	download bool
+	// down holds hosts a queued page could not reach (not a dropped transfer), so a run of
+	// files on one broken server costs one set of timeouts instead of many.
+	down map[string]error
+}
+
+const (
+	// maxHistoryAttempts is how many page requests one recent attachment may
+	// fail before the page is delivered with a notice in its place.
+	maxHistoryAttempts = 3
+	// Links older than this get no further page requests. The queue waits an
+	// hour after a failure, so a chat full of old files would take days.
+	historyRetryAge = 30 * 24 * time.Hour
+)
+
+// historyFailures counts failed downloads per stored message. Without a limit
+// a link that always answers 502 hides every older message in its chat.
+// repair-media can still replace the notice later. Counts reset on restart.
+type historyFailures struct {
+	mu    sync.Mutex
+	count map[string]int
+}
+
+// An outage affects every link, so it never counts against one of them.
+func (f *historyFailures) giveUp(ctx context.Context, row historyRow) bool {
+	if !zaloReachable(ctx) {
+		return false
+	}
+	if time.Since(time.UnixMilli(row.Timestamp)) > historyRetryAge {
+		return true
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.count == nil {
+		f.count = make(map[string]int)
+	}
+	key := row.ChatID + "/" + row.MsgID
+	f.count[key]++
+	return f.count[key] >= maxHistoryAttempts
+}
+
+func (f *historyFailures) clear(row historyRow) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.count, row.ChatID+"/"+row.MsgID)
 }
 
 func (p *historyPage) transfer(ctx context.Context, up mediaUploader, room id.RoomID, row historyRow, fetch mediaFetcher) (*bridgev2.ConvertedMessagePart, error) {
@@ -129,7 +178,14 @@ func (p *historyPage) transfer(ctx context.Context, up mediaUploader, room id.Ro
 	if up == nil || fetch == nil || (!kind.IsMedia() && kind != zalolib.LiveKindSticker) {
 		return convertHistoryRow(ctx, up, room, row, fetch), nil
 	}
+	host := mediaHost(row.MediaURL)
+	if err := p.down[host]; err != nil {
+		p.download = true
+		part := convertHistoryRow(ctx, up, room, row, func(context.Context, string) ([]byte, string, error) { return nil, "", err })
+		return part, errHistoryTransfer
+	}
 	var part *bridgev2.ConvertedMessagePart
+	var unreachable error
 	for _, delay := range [...]time.Duration{0, 2 * time.Second, 8 * time.Second} {
 		if delay > 0 {
 			if p.waited+delay > 20*time.Second {
@@ -153,6 +209,25 @@ func (p *historyPage) transfer(ctx context.Context, up mediaUploader, room id.Ro
 		if q.pending == nil {
 			return part, nil
 		}
+		var download *mediaDownloadError
+		unreachable = nil
+		if p.download = errors.As(q.pending, &download); p.download && p.queued && host != "" && (download.reason == downloadTimeout || download.reason == "network") {
+			unreachable = download
+		}
+	}
+	if unreachable != nil {
+		if p.down == nil {
+			p.down = make(map[string]error)
+		}
+		p.down[host] = unreachable
 	}
 	return part, errHistoryTransfer
+}
+
+func mediaHost(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
 }

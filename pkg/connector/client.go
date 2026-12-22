@@ -60,6 +60,8 @@ type ZaloClient struct {
 	phoneSync     phoneSyncState
 	avatarMu      sync.Mutex
 	avatarFailed  map[string]time.Time
+
+	historyFailures historyFailures
 }
 
 type remoteAvatarDownloader interface {

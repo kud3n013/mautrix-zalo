@@ -278,9 +278,11 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 		},
 	})
 	receivedChats := len(touched)
-	// Recall and deletion markers have no message body to retry.
-	if err == nil && result.Dropped == result.Drops.Recalled && len(result.Warnings) == 0 {
-		if saveErr := store.recordCompleted(ctx, loginID, touched); saveErr != nil {
+	// Recall and deletion markers have no message body to retry. Chats that
+	// arrived completely count even when the transfer stopped later, so the
+	// next one asks only for the rest.
+	if result != nil && ctx.Err() == nil && result.Dropped == result.Drops.Recalled && len(result.Warnings) == 0 {
+		if saveErr := store.recordCompleted(ctx, loginID, finishedThreads(touched, result.Unfinished)); saveErr != nil {
 			result.Warnings = append(result.Warnings, "progress was not recorded")
 		}
 	}
@@ -327,10 +329,18 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 			msg += fmt.Sprintf(" %d transfer warnings. Some history may be missing. Run `sync-phone report` to check stored history.", n)
 		}
 		if first {
-			msg = fmt.Sprintf("📥 Your phone sent %d messages from %d chats. You can close Zalo on the phone. The import into Beeper runs by itself, and I'll tell you when it's done.", result.Messages, receivedChats)
+			// An earlier attempt may have delivered a part already.
+			messages, chats := result.Messages, receivedChats
+			if m, n, countErr := store.totals(ctx, loginID); countErr == nil {
+				messages, chats = m, n
+			}
+			msg = fmt.Sprintf("📥 Your phone sent %d messages from %d chats. You can close Zalo on the phone. The import into Beeper runs by itself, and I'll tell you when it's done.", messages, chats)
+		}
+		if n := len(result.Unfinished); n > 0 {
+			msg += fmt.Sprintf(" ⚠️ The phone did not finish sending %d chats. Open Zalo on the phone and send `sync-phone` to get the rest.", n)
 		}
 		reply(msg)
-		log.Info().Int("messages", result.Messages).Int("chats", receivedChats).Int("dropped", result.Dropped).Int("warnings", len(result.Warnings)).Msg("Phone sync finished")
+		log.Info().Int("messages", result.Messages).Int("chats", receivedChats).Int("dropped", result.Dropped).Int("warnings", len(result.Warnings)).Int("unfinished", len(result.Unfinished)).Msg("Phone sync finished")
 	case errors.Is(err, context.Canceled):
 		fail("Phone sync cancelled.")
 	default:
@@ -346,6 +356,17 @@ func (c *ZaloClient) runPhoneSync(ctx context.Context, session phoneSyncSession,
 		fail(text)
 	}
 	return err
+}
+
+// finishedThreads leaves out chats that the phone did not completely send.
+func finishedThreads(touched map[string]phoneSyncThread, unfinished map[string]bool) map[string]phoneSyncThread {
+	out := make(map[string]phoneSyncThread, len(touched))
+	for id, thread := range touched {
+		if !unfinished[id] {
+			out[id] = thread
+		}
+	}
+	return out
 }
 
 func (c *ZaloClient) includeStoredThreads(ctx context.Context, touched map[string]phoneSyncThread) error {

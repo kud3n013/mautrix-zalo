@@ -38,6 +38,10 @@ const (
 	defaultFirstResponse   = 60 * time.Second
 	defaultConfirmTimeout  = 5 * time.Minute
 	maxBatchesPerSession   = 512
+	// maxMissedRounds bounds how often groups of chats that the phone did
+	// not finish sending are requested again.
+	maxMissedRounds  = 2
+	missedRoundDelay = 5 * time.Second
 	// maxSingleResolves bounds the one-id-at-a-time gid/decrypt retries made
 	// after a batched lookup failed, so one bad id cannot hide a whole chunk.
 	maxSingleResolves = 50
@@ -54,6 +58,8 @@ var (
 	ErrBatchTimeout  = errors.New("timed out waiting for the next batch from the phone (keep Zalo open on the phone)")
 	ErrConfirmWait   = errors.New("timed out waiting for the sync to be approved on the phone")
 	errNoData        = errors.New("phone reported no data for these conversations")
+	// errUnfinished means the phone went quiet after sending only a part.
+	errUnfinished = errors.New("the phone stopped before it finished sending")
 )
 
 // newEphemeralKey creates the per-session key; tests replace it to replay
@@ -164,7 +170,10 @@ type Result struct {
 	Drops   DropCounts
 	// MissingMedia counts kept media without a URL or usable sticker identity.
 	MissingMedia int
-	Warnings     []string
+	// Unfinished holds the ThreadIDs of requested conversations that the
+	// phone did not completely send.
+	Unfinished map[string]bool
+	Warnings   []string
 }
 
 // DropCounts says why rows were not delivered. Conversation counters count
@@ -410,6 +419,8 @@ func (ru *run) execute(ctx context.Context) (*Result, error) {
 		return &ru.result, nil
 	}
 	var queries []query
+	var threads []string
+	ru.result.Unfinished = map[string]bool{}
 	for _, t := range targets {
 		from := int64(0)
 		if ru.opts.Since != nil {
@@ -422,22 +433,55 @@ func (ru *run) execute(ctx context.Context) (*Result, error) {
 			}
 		}
 		queries = append(queries, query{Partition: t.partition, From: from, To: MaxTimestamp, Limit: fullMessageLimit})
+		threads = append(threads, t.threadID)
+		ru.result.Unfinished[t.threadID] = true
 	}
-	timeouts := 0
+	var todo []int
 	for start := 0; start < len(queries); start += MaxQueriesPerRequest {
-		end := min(start+MaxQueriesPerRequest, len(queries))
-		_, err := ru.session(ctx, "message", PriorityNormal, queries[start:end])
-		switch {
-		case err == nil:
-			timeouts = 0
-		case errors.Is(err, errNoData):
-			ru.r.Log.Debug().Int("chunk_start", start).Msg("Phone reported no data for sync chunk")
-		case errors.Is(err, ErrBatchTimeout) && timeouts < 2:
-			timeouts++
-			ru.result.Warnings = append(ru.result.Warnings, err.Error())
-		default:
-			ru.progress(Progress{Stage: StageDone, Conversations: ru.result.Conversations, Messages: ru.result.Messages})
-			return &ru.result, err
+		todo = append(todo, start)
+	}
+	// The phone can go quiet in the middle of a group, such as when Zalo is
+	// sent to the background. Ask for those groups again after the others.
+	for round := 0; len(todo) > 0; round++ {
+		var missed []int
+		timeouts := 0
+		for _, start := range todo {
+			end := min(start+MaxQueriesPerRequest, len(queries))
+			before := ru.result
+			_, err := ru.session(ctx, "message", PriorityNormal, queries[start:end])
+			switch {
+			case err == nil, errors.Is(err, errNoData):
+				timeouts = 0
+				if err != nil {
+					ru.r.Log.Debug().Int("chunk_start", start).Msg("Phone reported no data for sync chunk")
+				}
+				for _, id := range threads[start:end] {
+					delete(ru.result.Unfinished, id)
+				}
+				continue
+			case errors.Is(err, errUnfinished):
+				timeouts = 0
+			case errors.Is(err, ErrBatchTimeout) && timeouts < 2:
+				timeouts++
+			default:
+				ru.progress(Progress{Stage: StageDone, Conversations: ru.result.Conversations, Messages: ru.result.Messages})
+				return &ru.result, err
+			}
+			ru.r.Log.Warn().Err(err).Int("chunk_start", start).Int("round", round).Msg("Phone did not finish a sync chunk")
+			missed = append(missed, start)
+			if round < maxMissedRounds {
+				// The next request sends these messages again.
+				ru.result = before
+			}
+		}
+		if len(missed) == 0 || round == maxMissedRounds {
+			break
+		}
+		todo = missed
+		select {
+		case <-ctx.Done():
+			return &ru.result, ctx.Err()
+		case <-time.After(missedRoundDelay):
 		}
 	}
 	ru.progress(Progress{Stage: StageDone, Conversations: ru.result.Conversations, Messages: ru.result.Messages})
@@ -833,6 +877,9 @@ func (ru *run) session(ctx context.Context, reqType string, priority int, querie
 			if record == nil && len(pending) > 0 && !recordDeadline.IsZero() && time.Now().Before(recordDeadline) {
 				reset(time.Until(recordDeadline), ErrBatchTimeout)
 				continue
+			}
+			if total < 0 && usable && waitErr == ErrBatchTimeout && reqType == "message" {
+				return out, errUnfinished
 			}
 			if total >= 0 || (usable && waitErr == ErrBatchTimeout) {
 				// The phone skips empty batch indices; finish after a quiet window.

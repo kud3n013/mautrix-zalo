@@ -349,6 +349,12 @@ func (h *historyStore) completedThrough(ctx context.Context, login, chat string)
 	return ts
 }
 
+// totals counts the stored messages and the chats they belong to.
+func (h *historyStore) totals(ctx context.Context, login string) (messages, chats int, err error) {
+	err = h.db.QueryRow(ctx, "SELECT COUNT(*), COUNT(DISTINCT chat_id) FROM zalo_phone_history WHERE login_id=$1", login).Scan(&messages, &chats)
+	return
+}
+
 func (h *historyStore) recordCompleted(ctx context.Context, login string, threads map[string]phoneSyncThread) error {
 	return h.db.DoTxn(ctx, nil, func(ctx context.Context) error {
 		for chat, thread := range threads {

@@ -113,12 +113,51 @@ func addCallShape(log *zerolog.Event, ctrl map[string]any, mediaUID string) {
 	if noise, ok := data["groupNoiseId"]; ok {
 		log.Str("group_noise_id", idForm(noise))
 	}
+	if ids, ok := data["mapNoiseId"]; ok {
+		log.Str("map_noise_id", idMapForm(ids))
+	}
+	if partners := wireList(data["partnerInfo"]); len(partners) > 0 {
+		log.Int("partners", len(partners)).Strs("partner_keys", shapeKeys(wireObject(partners[0])))
+	}
 	// Who ended a group call tells an answered call from a missed one.
 	for _, name := range []string{"fromId", "userId"} {
 		if who, ok := data[name]; ok {
 			log.Str(name+"_is", callRole(fmt.Sprint(who), fmt.Sprint(data["hostCall"]), mediaUID))
 		}
 	}
+}
+
+func wireList(v any) []any {
+	if s, ok := v.(string); ok {
+		var list []any
+		if decodeJSON([]byte(s), &list) != nil {
+			return nil
+		}
+		return list
+	}
+	list, _ := v.([]any)
+	return list
+}
+
+// idMapForm describes a map between ids without showing one.
+func idMapForm(v any) string {
+	if list := wireList(v); list != nil {
+		if len(list) == 0 {
+			return "empty list"
+		}
+		if item := wireObject(list[0]); item != nil {
+			return fmt.Sprintf("list of %d with %v", len(list), shapeKeys(item))
+		}
+		return fmt.Sprintf("list of %d, %s", len(list), idForm(list[0]))
+	}
+	obj := wireObject(v)
+	if obj == nil {
+		return "not an object"
+	}
+	for key, value := range obj {
+		return fmt.Sprintf("object of %d, %s to %s", len(obj), idForm(key), idForm(value))
+	}
+	return "empty object"
 }
 
 // idForm describes an id without showing it.

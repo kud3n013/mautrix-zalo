@@ -172,6 +172,10 @@ func (c *ZaloClient) callMessages(cmd uint16, controls []any, mediaUID string, n
 // group call that is over.
 func (c *ZaloClient) postCall(ctx context.Context, sig zalolib.CallSignal) {
 	log := c.login.Log.With().Str("call_id", sig.CallID).Str("chat_id", sig.ChatID).Logger()
+	if sig.Group && !c.knownCaller(ctx, sig.CallerUID) {
+		log.Debug().Bool("has_uid", sig.CallerUID != "").Msg("The caller of a group call is not a known user, so the bot posts it")
+		sig.CallerUID = ""
+	}
 	evt, err := c.callEvent(sig)
 	if err != nil {
 		log.Err(err).Msg("Failed to prepare call message")
@@ -193,6 +197,16 @@ func (c *ZaloClient) postCall(ctx context.Context, sig zalolib.CallSignal) {
 	c.login.QueueRemoteEvent(evt)
 }
 
+// knownCaller reports whether uid is a person that Beeper already has.
+func (c *ZaloClient) knownCaller(ctx context.Context, uid string) bool {
+	userID, err := MakeUserID(uid)
+	if err != nil || userID == c.remoteUserID {
+		return false
+	}
+	ghost, err := c.login.Bridge.GetExistingGhostByID(ctx, userID)
+	return err == nil && ghost != nil && ghost.Name != ""
+}
+
 func (c *ZaloClient) callEvent(sig zalolib.CallSignal) (*simplevent.Message[zalolib.CallSignal], error) {
 	portalKey, err := c.portalKey(sig.ChatID)
 	if err != nil {
@@ -207,10 +221,9 @@ func (c *ZaloClient) callEvent(sig zalolib.CallSignal) (*simplevent.Message[zalo
 	if err != nil {
 		return nil, err
 	}
-	// A group call names its host only by a 32-bit id that has no ghost, so
-	// the bridge bot posts it.
+	// Without a known caller the bridge bot posts a group call.
 	var sender bridgev2.EventSender
-	if !sig.Group {
+	if !sig.Group || sig.CallerUID != "" {
 		if sender, err = c.liveSender(sig.CallerUID); err != nil {
 			return nil, err
 		}
@@ -267,22 +280,19 @@ func groupCallReceipt(sig zalolib.CallSignal) string {
 		return "📞 Missed " + name
 	case zalolib.CallDeclined:
 		return "📞 Declined " + name
-	case zalolib.CallAnswered:
-		return "📞 Answered " + name
 	}
 	return "📞 " + strings.ToUpper(name[:1]) + name[1:]
 }
 
+// callName reads the same in a group as in a direct chat. Only the bot has to
+// say who called.
 func callName(sig zalolib.CallSignal) string {
 	var words []string
-	if sig.Group {
-		words = append(words, "group")
-	}
 	if sig.CallType != "" {
 		words = append(words, sig.CallType)
 	}
 	words = append(words, "call")
-	if name := strings.Join(strings.Fields(sig.CallerName), " "); sig.Group && name != "" {
+	if name := strings.Join(strings.Fields(sig.CallerName), " "); sig.CallerUID == "" && name != "" {
 		words = append(words, "from", name)
 	}
 	return strings.Join(words, " ")

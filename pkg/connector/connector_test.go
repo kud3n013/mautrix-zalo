@@ -370,7 +370,7 @@ func TestCapabilitiesAreNotALiveMessenger(t *testing.T) {
 	if roomCaps.Reaction != event.CapLevelFullySupported || roomCaps.ReactionCount != 0 || len(roomCaps.AllowedReactions) != 6 {
 		t.Fatalf("reaction caps = %+v", roomCaps)
 	}
-	if roomCaps.Reply != event.CapLevelRejected || roomCaps.ReadReceipts || roomCaps.MaxTextLength != 0 {
+	if roomCaps.Reply != event.CapLevelPartialSupport || roomCaps.ReadReceipts || roomCaps.MaxTextLength != 0 {
 		t.Fatalf("room caps = %+v", roomCaps)
 	}
 }

@@ -31,7 +31,7 @@ func mediaFeatures(mime string, caption event.CapabilitySupportLevel) *event.Fil
 }
 
 var roomCaps = &event.RoomFeatures{
-	ID: "fi.mau.zalo.capabilities.reactions.v4",
+	ID: "fi.mau.zalo.capabilities.replies.v5",
 	File: event.FileFeatureMap{
 		event.MsgImage:      mediaFeatures("image/*", event.CapLevelPartialSupport),
 		event.CapMsgSticker: mediaFeatures("image/*", event.CapLevelRejected),
@@ -41,7 +41,7 @@ var roomCaps = &event.RoomFeatures{
 		event.MsgAudio:      mediaFeatures("audio/*", event.CapLevelRejected),
 		event.CapMsgVoice:   mediaFeatures("audio/*", event.CapLevelRejected),
 	},
-	Reply:               event.CapLevelRejected,
+	Reply:               event.CapLevelPartialSupport, // text replies only
 	Thread:              event.CapLevelRejected,
 	Edit:                event.CapLevelRejected,
 	Delete:              event.CapLevelRejected,

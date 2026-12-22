@@ -75,7 +75,7 @@ func (c *ZaloClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 			ID:        messageID,
 			SenderID:  senderID,
 			Timestamp: sentAt,
-			Metadata:  &MessageMetadata{RemoteID: sent.ID},
+			Metadata:  &MessageMetadata{RemoteID: sent.ID, Preview: matrixQuotePreview(msg.Content)},
 		},
 		StreamOrder: sentAt.UnixMilli(),
 	}, nil

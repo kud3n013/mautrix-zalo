@@ -372,10 +372,16 @@ func (c *ZaloClient) renderMessage(ctx context.Context, portal *bridgev2.Portal,
 		fetch = c.mediaFetch(msg.Sticker.CatID, msg.Sticker.ID)
 	}
 	if inbox != nil && uploader != nil {
-		return inbox.convertQueuedMedia(ctx, c.loginID(), uploader, roomID, *msg, fetch)
+		converted, err := inbox.convertQueuedMedia(ctx, c.loginID(), uploader, roomID, *msg, fetch)
+		if err == nil {
+			c.linkLiveQuote(ctx, portal, *msg, converted)
+		}
+		return converted, err
 	}
 	part := convertLivePart(ctx, uploader, roomID, *msg, fetch)
-	return &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}}, nil
+	converted := &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}}
+	c.linkLiveQuote(ctx, portal, *msg, converted)
+	return converted, nil
 }
 
 // reactionTargetID resolves a reaction target. gMsgID wins; with gMsgID

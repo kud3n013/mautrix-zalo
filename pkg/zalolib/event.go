@@ -654,10 +654,34 @@ type LiveMessage struct {
 	Sticker         *LiveSticker
 	Reaction        *LiveReaction
 	Notice          *LiveNotice
+	Quote           *LiveQuote `json:",omitempty"`
 	// Unsupported is set when the payload was recognized but cannot be
 	// rendered (unknown wire type, media without a URL, invalid reaction,
 	// sticker without ids).
 	Unsupported string
+}
+
+// LiveQuote is the message that a reply refers to. Text is the preview the
+// sender attached, which is empty for most media.
+type LiveQuote struct {
+	MsgID    string
+	CliMsgID string
+	Text     string
+}
+
+func parseQuote(raw json.RawMessage) *LiveQuote {
+	obj := contentObject(raw)
+	id := func(key string) string {
+		if s := wireID(obj[key]); s != "0" && s != "-1" {
+			return s
+		}
+		return ""
+	}
+	quote := &LiveQuote{MsgID: id("globalMsgId"), CliMsgID: id("cliMsgId"), Text: wireString(obj, "msg")}
+	if quote.MsgID == "" && quote.CliMsgID == "" {
+		return nil
+	}
+	return quote
 }
 
 // ID returns the stable Matrix identity while retaining both wire IDs for echo matching.
@@ -843,6 +867,9 @@ func parseLiveItem(raw json.RawMessage, group bool, selfUID string) (LiveMessage
 	}
 	msg.WireType, _ = jsonStringValue(item["msgType"])
 	classifyLiveContent(&msg, item["content"])
+	if msg.Kind != LiveKindReaction {
+		msg.Quote = parseQuote(item["quote"])
+	}
 	return msg, true
 }
 
@@ -870,6 +897,12 @@ func classifyLiveContent(msg *LiveMessage, raw json.RawMessage) {
 		if isText && text != "" {
 			msg.Kind = LiveKindText
 			msg.Text = text
+			return
+		}
+		// Formatted text arrives as an object with the plain text as its title.
+		if title := wireString(contentObject(raw), "title"); !isText && title != "" {
+			msg.Kind = LiveKindText
+			msg.Text = title
 			return
 		}
 		msg.Kind = LiveKindUnsupported

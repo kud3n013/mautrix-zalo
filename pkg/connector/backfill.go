@@ -338,8 +338,12 @@ func (c *ZaloClient) historyBackfillMessage(ctx context.Context, portal *bridgev
 	}
 	c.historyFailures.clear(row)
 	sentAt := unixMillis(row.Timestamp)
+	converted := &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}}
+	if err = c.linkHistoryQuote(ctx, row, converted); err != nil {
+		return nil, err
+	}
 	return &bridgev2.BackfillMessage{
-		ConvertedMessage: &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}},
+		ConvertedMessage: converted,
 		Sender:           sender,
 		ID:               messageID,
 		Timestamp:        sentAt,

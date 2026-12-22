@@ -76,6 +76,9 @@ type GhostMetadata struct {
 // framework message id. This skeleton does not write messages.
 type MessageMetadata struct {
 	RemoteID string `json:"remote_id,omitempty"`
+	// Preview is what Zalo shows when a reply quotes this message. Messages
+	// from the phone history are looked up there instead.
+	Preview string `json:"preview,omitempty"`
 }
 
 func statusRemoteProfile(account RemoteAccount) status.RemoteProfile {

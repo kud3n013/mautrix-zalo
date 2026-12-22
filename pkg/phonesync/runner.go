@@ -124,6 +124,10 @@ type SyncedMessage struct {
 	MediaMissing bool
 	StickerCatID int32
 	StickerID    int32
+	// ReplyTo is the server id of the message this one quotes, and ReplyText
+	// the preview that the sender attached.
+	ReplyTo   string
+	ReplyText string
 }
 
 // GroupIDPrefix is the Zalo client's GROUPID_PREFIX: a group conversation id
@@ -1154,6 +1158,12 @@ func (ru *run) normalizeMessage(m Message, localID string, group bool) (SyncedMe
 	}
 	if group {
 		out.GroupID = localID
+	}
+	if m.Meta != nil && m.Meta.Quote != nil {
+		out.ReplyText = m.Meta.Quote.Msg
+		if quoted := strings.TrimSpace(m.Meta.Quote.GlobalMsgID); quoted != "0" && isDigits(quoted) {
+			out.ReplyTo = quoted
+		}
 	}
 	switch {
 	case sender == "0" || (ru.opts.UIN != "" && sender == ru.opts.UIN):

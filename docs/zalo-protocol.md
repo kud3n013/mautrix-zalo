@@ -50,6 +50,12 @@ With `ZALO_CHAT_STREAM=1` the authenticated socket pulls advertised chat queues.
 
 Sync V2 requires phone approval. Only completed transfers without warnings advance the per-chat incremental boundary. Unresolved senders and transfer limits are reported. Import and live messages share sender-scoped client/server ID aliases and media conversion. Ordinary bridgev2 backfill filters events inside an existing timeline. A missing mapping alone cannot prove a message was never delivered.
 
+## Replies
+
+Text that quotes a message uses `/api/message/quote` (command 11771) on the chat host and `/api/group/quote` (11197) on the group host. It adds `qmsgOwner`, `qmsgId`, `qmsgCliId`, `qmsgTs`, `qmsgType` and `qmsg` to the usual text parameters. The owner must be the sender's real user ID, `qmsgId` the server ID and `qmsgCliId` the sender's client ID. Zalo answers `error_code: 0` for wrong IDs too, and the phone then shows an ordinary message, so a successful response does not prove the quote worked. The bridge sends every quote as type 1 with a text preview.
+
+An incoming item carries `quote` with `globalMsgId`, `cliMsgId` and `msg`. Sync V2 has the same data in the message metadata.
+
 ## Attachments
 
 Files can use dlfl.vn and redirects through flchat.vn to dlmd.me for anonymous HTTPS downloads. It receives no session headers. Outgoing files use 256000-byte chunks, file completion controls and a separate delivery request. Photos use the HD photo route. Voice and video keep their original bytes via the file route. The bridge checks sticker IDs against the catalog and image content before sending natively. Incoming stickers prefer verified animated assets and skip sprite sheets. Remaining fallbacks and test commands are listed in the README.

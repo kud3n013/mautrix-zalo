@@ -39,17 +39,17 @@ const outboxSchema = `CREATE TABLE IF NOT EXISTS zalo_outbox (
  login_id TEXT NOT NULL, mxid TEXT NOT NULL, chat TEXT NOT NULL,
  room TEXT NOT NULL, sender TEXT NOT NULL, txn TEXT NOT NULL, client_id BIGINT NOT NULL,
  kind TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL, remote_id TEXT NOT NULL DEFAULT '',
- ts BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(login_id,mxid), UNIQUE(login_id,client_id))`
+ ts BIGINT NOT NULL DEFAULT 0, quote TEXT NOT NULL DEFAULT '', PRIMARY KEY(login_id,mxid), UNIQUE(login_id,client_id))`
 
 type outgoingJob struct {
-	login, mxid, chat, room, sender, txn, clientID, kind, body, state, remote string
-	ts                                                                        int64
+	login, mxid, chat, room, sender, txn, clientID, kind, body, state, remote, quote string
+	ts                                                                               int64
 }
 
-const sendColumns = "login_id,mxid,chat,room,sender,txn,client_id,kind,body,state,remote_id,ts"
+const sendColumns = "login_id,mxid,chat,room,sender,txn,client_id,kind,body,state,remote_id,ts,quote"
 
 func (j *outgoingJob) scan(row interface{ Scan(...any) error }) error {
-	return row.Scan(&j.login, &j.mxid, &j.chat, &j.room, &j.sender, &j.txn, &j.clientID, &j.kind, &j.body, &j.state, &j.remote, &j.ts)
+	return row.Scan(&j.login, &j.mxid, &j.chat, &j.room, &j.sender, &j.txn, &j.clientID, &j.kind, &j.body, &j.state, &j.remote, &j.ts, &j.quote)
 }
 
 type identifiedTextSender interface {
@@ -94,11 +94,15 @@ func (c *ZaloClient) sendQueuedMessage(ctx context.Context, msg *bridgev2.Matrix
 		}
 		payload = string(raw)
 	}
+	quote := ""
+	if msg.ReplyTo != nil {
+		quote = c.encodeOutgoingQuote(ctx, msg)
+	}
 	s := c.connector.delivery
 	login := string(c.login.ID)
 	// Never replace a job on Matrix redelivery, even after a crash.
-	_, err := s.db.Exec(ctx, `INSERT INTO zalo_outbox(login_id,mxid,chat,room,sender,txn,client_id,kind,body,state)
- VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued') ON CONFLICT(login_id,mxid) DO NOTHING`, login, msg.Event.ID, chat, msg.Event.RoomID, msg.Event.Sender, msg.InputTransactionID, nextClientID(), msg.Content.MsgType, payload)
+	_, err := s.db.Exec(ctx, `INSERT INTO zalo_outbox(login_id,mxid,chat,room,sender,txn,client_id,kind,body,state,quote)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',$10) ON CONFLICT(login_id,mxid) DO NOTHING`, login, msg.Event.ID, chat, msg.Event.RoomID, msg.Event.Sender, msg.InputTransactionID, nextClientID(), msg.Content.MsgType, payload, quote)
 	if err != nil {
 		return RemoteMessage{}, err
 	}
@@ -131,7 +135,7 @@ func (c *ZaloClient) submit(ctx context.Context, sender identifiedTextSender, j 
 	if err := s.beginPublish(ctx, j, j.body); err != nil {
 		return RemoteMessage{}, err
 	}
-	sent, err := sender.sendTextID(ctx, j.chat, j.body, j.clientID)
+	sent, err := sendJobText(ctx, sender, j)
 	if err != nil {
 		var dial *net.OpError
 		if errors.As(err, &dial) && dial.Op == "dial" && s.restoreQueued(ctx, j) == nil {
@@ -239,12 +243,12 @@ func (s *deliveryStore) confirmSend(ctx context.Context, j *outgoingJob, sent Re
 }
 
 func (s *deliveryStore) accept(ctx context.Context, j *outgoingJob, mid string, ts int64) error {
-	_, err := s.db.Exec(ctx, "UPDATE zalo_outbox SET state='accepted',remote_id=$3,ts=$4,body='' WHERE login_id=$1 AND mxid=$2", j.login, j.mxid, mid, ts)
+	_, err := s.db.Exec(ctx, "UPDATE zalo_outbox SET state='accepted',remote_id=$3,ts=$4,body='',quote='' WHERE login_id=$1 AND mxid=$2", j.login, j.mxid, mid, ts)
 	if err == nil {
 		j.state = "accepted"
 		j.remote = mid
 		j.ts = ts
-		j.body = ""
+		j.body, j.quote = "", ""
 	}
 	return err
 }

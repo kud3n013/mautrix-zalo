@@ -32,6 +32,13 @@ func newDeliveryStore(ctx context.Context, db *dbutil.Database) (*deliveryStore,
 			return nil, fmt.Errorf("initialize delivery store: %w", err)
 		}
 	}
+	if exists, err := db.ColumnExists(ctx, "zalo_outbox", "quote"); err != nil {
+		return nil, fmt.Errorf("inspect outbox: %w", err)
+	} else if !exists {
+		if _, err = db.Exec(ctx, "ALTER TABLE zalo_outbox ADD COLUMN quote TEXT NOT NULL DEFAULT ''"); err != nil {
+			return nil, fmt.Errorf("add outbox quote: %w", err)
+		}
+	}
 	var highest int64
 	if err := db.QueryRow(ctx, "SELECT COALESCE(MAX(client_id),0) FROM zalo_outbox").Scan(&highest); err != nil {
 		return nil, fmt.Errorf("restore client ID: %w", err)

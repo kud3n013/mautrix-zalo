@@ -1109,6 +1109,10 @@ func (s *liveSession) SendText(ctx context.Context, chatID, text string) (Remote
 }
 
 func (s *liveSession) sendTextID(ctx context.Context, chatID, text, clientID string) (RemoteMessage, error) {
+	return s.sendQuotedTextID(ctx, chatID, text, clientID, nil)
+}
+
+func (s *liveSession) sendQuotedTextID(ctx context.Context, chatID, text, clientID string, quote *outgoingQuote) (RemoteMessage, error) {
 	if strings.TrimSpace(chatID) == "" || strings.TrimSpace(text) == "" {
 		return RemoteMessage{}, errors.New("zalo: chat id and text are required")
 	}
@@ -1126,6 +1130,9 @@ func (s *liveSession) sendTextID(ctx context.Context, chatID, text, clientID str
 		delete(payload, "toid")
 		payload["grid"] = strings.TrimPrefix(chatID, "g")
 		payload["visibility"] = 0
+	}
+	if quote != nil {
+		path = quote.apply(payload, zalolib.IsGroupConversationID(chatID))
 	}
 	self := s.account.UserID
 	s.mu.RUnlock()

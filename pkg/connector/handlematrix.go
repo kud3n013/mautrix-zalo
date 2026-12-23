@@ -37,6 +37,9 @@ func (c *ZaloClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 	var err error
 	switch msg.Content.MsgType {
 	case event.MsgText:
+		if mistypedCommand(msg.Content.Body, c.commandPrefix()) {
+			return nil, errMistypedCommand
+		}
 		sent, err = c.sendQueuedMessage(ctx, msg)
 	case event.MsgImage, event.MsgFile, event.MsgAudio, event.MsgVideo, event.CapMsgSticker:
 		if _, ok := c.session.(matrixMediaSender); !ok {

@@ -47,7 +47,7 @@ You run the bridge yourself, on your own computer or server. It signs in to Zalo
 
 ¹ Needs the realtime connection (`ZALO_CHAT_STREAM=1`, see [step 5](#5-start-the-bridge)). Without it, group members are still updated, but only every 15 minutes.
 
-² Other people can see it. Turn it on with [`network.send_read_receipts` or `network.send_typing`](docs/configuration.md#options-you-can-change).
+² Other people can see it. Turn it on with [`network.send_read_receipts` or `network.send_typing`](docs/configuration.md#options-you-can-change), and change it for one chat with [`seen`](#hide-seen-and-typing-in-one-chat).
 
 Incoming photos, files and voice notes in groups are not confirmed yet.
 
@@ -268,10 +268,26 @@ Send commands to the bot's chat. Commands also work inside a bridged chat. The p
 | `!zalo sync-phone recover` | Asks for all history again, checks records that were skipped, and only updates chats that have something new. Works only in the bot's chat | Approve, keep Zalo open |
 | `!zalo sync-phone report` | Compares the saved history with Beeper and changes nothing | |
 | `!zalo sync-phone cancel` | Stops a transfer | |
+| `!zalo seen` | Shows whether others see that you read and type, and which chats have their own setting | |
+| `!zalo seen off <chat name>` | Hides both in one chat. In that chat, leave out the name | |
+| `!zalo seen on <chat name>` | Shows it again | |
 | `!zalo repair-media` | Checks an old notice about a missing attachment. Send it as a reply to that notice | |
 | `!zalo repair-media apply` | Tries to replace that notice with the attachment. Send it as a reply too | |
 
 `repair-media` changes a notice only if the bridge can read the original and see that it was not edited. With the config that `bbctl` writes, the bridge deletes old encryption keys, so this usually fails and nothing changes. `!zalo sync-phone full` may bring a new download link.
+
+### Hide seen and typing in one chat
+
+This is not tested in the Zalo app yet.
+
+Send `seen off` and a part of the chat's name to the bot's chat. Capitals and Vietnamese marks don't matter. If several chats match, answer with a number. In a Zalo chat, send `!zalo seen off` without a name. The other people there don't see these commands.
+
+- **`seen off`** hides that you read and type in that chat, whatever the general options say. What you read in Beeper meanwhile is not reported later either.
+- **`seen on`** shows that you read, even if `network.send_read_receipts` is off. Typing also needs `network.send_typing`. If you send it inside the chat, the messages that are already there stay unreported.
+
+The choice stays after a restart. It works only for Beeper: the Zalo app on your phone follows its own setting.
+
+A text that starts with `!Zalo`, or with a space before `!zalo`, is not sent to Zalo, so that a mistyped command doesn't reach anyone.
 
 ### Reactions, replies and mentions
 

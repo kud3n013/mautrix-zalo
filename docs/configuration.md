@@ -21,8 +21,8 @@ Stop the bridge, change `config.yaml`, and start it again.
 | `network.poll_interval_seconds` | `30` | How often the bridge asks for recent messages, from 5 to 3600. Values below 30 work as 30. The merge script writes `5`, so the real interval is 30 seconds |
 | `network.phone_sync_on_login` | `true` | Ask the phone for its history after each new sign-in |
 | `network.call_start_notices` | `true` | Write a message when someone calls. Needs the realtime connection |
-| `network.send_read_receipts` | `false` | Tell Zalo what you read in Beeper. **Other people can then see that you read their messages.** It covers only messages that arrive while it is on |
-| `network.send_typing` | `false` | Tell Zalo while you type in Beeper. **Other people can see it.** Typing from Zalo is always shown in Beeper, with the realtime connection |
+| `network.send_read_receipts` | `false` | Tell Zalo what you read in Beeper. **Other people can then see that you read their messages.** It covers only messages that arrive while it is on. The [`seen` command](../README.md#hide-seen-and-typing-in-one-chat) can change it for one chat |
+| `network.send_typing` | `false` | Tell Zalo while you type in Beeper. **Other people can see it.** `seen off` hides it in one chat. Typing from Zalo is always shown in Beeper, with the realtime connection |
 | `bridge.send_reconnect_wait` | `0s` | How long a message from Beeper waits for the Zalo session while the bridge starts. With `0s`, such a message can be rejected before the bridge saves it. `30s` is a good value. The wait ends early when the session is ready. It does not send messages again that already failed |
 
 The merge script adds only the first two options. The others appear in `config.yaml` after the first start. The two that are `true` are also on when they are missing.

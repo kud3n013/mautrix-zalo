@@ -4,6 +4,7 @@ package connector
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -23,7 +24,8 @@ func TestCallShapeLogHasNoPrivateValues(t *testing.T) {
 	b.signal(voip("group_request", with(with(with(groupRing(7001, 7), "groupName", "SECRET-group"), "ts", 1), "groupNoiseId", "4200100200300")))
 	b.signal(voip("group_end_call", map[string]any{"id": 7001, "hostCall": 222, "fromId": 111, "userId": 222, "reason": 2}))
 	b.signal(voip("group_end_call", map[string]any{"id": 7001, "hostCall": 222, "fromId": 0, "userId": 333, "reason": "SECRET"}))
-	log := out.String()
+	// The age depends on the clock, so its digits can match an ID by chance.
+	log := regexp.MustCompile(`"age":[0-9.]+`).ReplaceAllString(out.String(), `"age":0`)
 	for _, private := range []string{"SECRET", "192.0.2", "900100200300", "4200100200300", "Bao", "2002", "222", "333"} {
 		if strings.Contains(log, private) {
 			t.Errorf("log contains %q: %s", private, log)

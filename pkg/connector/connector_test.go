@@ -360,7 +360,7 @@ func TestConfigUpgradeCopiesPollInterval(t *testing.T) {
 
 func TestCapabilitiesAreNotALiveMessenger(t *testing.T) {
 	caps := (&ZaloConnector{}).GetCapabilities()
-	if caps.DisappearingMessages || caps.Provisioning.ResolveIdentifier.CreateDM {
+	if start := caps.Provisioning.ResolveIdentifier; caps.DisappearingMessages || !start.CreateDM || !start.LookupPhone || start.AnyPhone || start.LookupUsername || start.LookupEmail || len(caps.Provisioning.GroupCreation) != 0 {
 		t.Fatalf("caps advertise features that are not implemented: %+v", caps)
 	}
 	info, capVersion := (&ZaloConnector{}).GetBridgeInfoVersion()

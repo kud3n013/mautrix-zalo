@@ -12,6 +12,7 @@ This document is for people who work on the Zalo side of the bridge. It records 
 - [Recalled and deleted messages](#recalled-and-deleted-messages)
 - [Polls](#polls)
 - [Call signals](#call-signals)
+- [Finding people](#finding-people)
 - [Locations](#locations)
 - [Read receipts](#read-receipts)
 - [Attachments](#attachments)
@@ -411,6 +412,23 @@ Few real calls have been seen, so the debug log records shapes:
 | `Zalo control socket authenticated` | The queues that the server offers |
 
 Names, user IDs, tokens, relay addresses and message content are not logged.
+
+## Finding people
+
+Evidence: `getUserByPhone` in the web client, and `ctdozlite`. The bridge has not looked up a real phone number yet.
+
+| | |
+| --- | --- |
+| Request | Command 11420, `GET /api/friend/profile/get` on the friend service |
+| Parameters | `phone`, `avatar_size` 240, `language`, `imei` |
+| Phone number | Digits with the country code and without `+`. A leading `0` becomes `84` |
+| Answer | `uid`, `display_name`, `zalo_name`, `avatar` |
+| Error 216 | Nobody was found, or the person can't be found by phone number |
+| Errors 312 and 313 | Too many lookups. The answer has the time when the limit ends in `expireTs` |
+
+The bridge makes one attempt for each lookup, apart from trying the next address after an HTTP 404. A name is only searched for in the friend list, which comes from `getfriends` and is kept for 5 minutes. The web client can also look for a user name (`/api/friend/search/by-user-name`). The bridge does not use that, because its answer is not documented here.
+
+Opening a chat makes no request to the other person. A Zalo direct chat needs no setup: its ID is the user ID of the other person.
 
 ## Locations
 

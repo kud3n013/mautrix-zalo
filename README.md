@@ -41,6 +41,7 @@ You run the bridge yourself, on your own computer or server. It signs in to Zalo
 | Group members ¹ | Partly checked | No |
 | Call alerts ¹ | Partly checked | No. You answer in the Zalo app |
 | Read receipts | Best effort | Not checked yet. Off by default ² |
+| Start a direct chat | Not needed | Not checked yet: friends and phone numbers |
 | Message history from your phone | Yes | No |
 | Typing | No | No |
 
@@ -247,7 +248,8 @@ The container refuses to start if the config is missing or not prepared. It runs
 ### Chats
 
 - A chat appears in Beeper when the bridge finds it: friends and groups after you sign in, and other chats when a message arrives or your phone's history has them.
-- You can't start a new Zalo chat from Beeper. Start it in Zalo. The commands `start-chat` and `search` are not available.
+- To open a chat with someone, search for a Zalo friend by name, or enter a phone number. You can also use `!zalo search <name>` and `!zalo start-chat <phone number>`. A number that starts with `0` is read as Vietnamese; write others with `+` and the country code. This has not been checked with a real account yet.
+- Opening a chat sends no message and no friend request. Zalo limits how many phone numbers you can look up, and some people can't be found by their number. Someone who is not your friend may not receive your message.
 
 ### Commands
 
@@ -319,7 +321,7 @@ Leaders of a Zalo community can hide the member list. Beeper then shows only the
 ## Limitations
 
 - One Beeper user and one Zalo login.
-- You can't start a chat, send a location or show typing. End-to-end encrypted Zalo chats and call audio or video are not supported.
+- You can't start a group, send a location or show typing. End-to-end encrypted Zalo chats and call audio or video are not supported.
 - Files can be up to 100 MiB. Zalo shows a caption only on photos. For other files the caption follows as a separate text, and deleting the file in Beeper recalls both. This has not been checked with real chats yet.
 - Files that Zalo no longer offers can't be recovered. You see a preview or a notice instead.
 - History can only contain what your phone sends. A message that arrives late from history can be missing in the middle of a chat. `!zalo sync-phone report` shows such gaps.

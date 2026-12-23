@@ -1077,7 +1077,7 @@ func (s *liveSession) GetUser(ctx context.Context, userID string) (RemoteUser, e
 	user, ok := s.users[userID]
 	s.mu.RUnlock()
 	if !ok && s.profileMissedRecently(userID) {
-		return RemoteUser{}, fmt.Errorf("zalo: user %s not found", userID)
+		return RemoteUser{}, fmt.Errorf("%w: %s", errUserNotFound, userID)
 	}
 	if !ok {
 		if err := s.loadFriendProfiles(ctx, []string{userID}); err != nil {
@@ -1101,7 +1101,7 @@ func (s *liveSession) GetUser(ctx context.Context, userID string) (RemoteUser, e
 			}
 		}
 	}
-	return RemoteUser{}, fmt.Errorf("zalo: user %s not found", userID)
+	return RemoteUser{}, fmt.Errorf("%w: %s", errUserNotFound, userID)
 }
 
 func (s *liveSession) SendText(ctx context.Context, chatID, text string) (RemoteMessage, error) {

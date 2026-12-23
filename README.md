@@ -40,10 +40,10 @@ You run the bridge yourself, on your own computer or server. It signs in to Zalo
 | Polls in groups ¹ | Partly checked | Partly checked |
 | Group members ¹ | Partly checked | No |
 | Call alerts ¹ | Partly checked | No. You answer in the Zalo app |
-| Read receipts | Best effort | Not checked yet. Off by default ² |
+| Read receipts | Best effort | Partly checked. Off by default ² |
 | Start a direct chat | Not needed | Not checked yet: friends and phone numbers |
 | Message history from your phone | Yes | No |
-| Typing ¹ | Not checked yet | Not checked yet. Off by default ² |
+| Typing ¹ | Not checked yet | Partly checked. Off by default ² |
 
 ¹ Needs the realtime connection (`ZALO_CHAT_STREAM=1`, see [step 5](#5-start-the-bridge)). Without it, group members are still updated, but only every 15 minutes.
 

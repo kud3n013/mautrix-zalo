@@ -441,7 +441,7 @@ Evidence: the web client's code. `ctdozlite` reads the same fields and several o
 
 ## Read receipts
 
-Evidence: `sendSeen`, `sendSeenV2` and `sendGroupSeenV2` in the web client. `ctdozlite` uses the same endpoints with fewer fields. The bridge has not sent a receipt to a real account yet.
+Evidence: `sendSeen`, `sendSeenV2` and `sendGroupSeenV2` in the web client. `ctdozlite` uses the same endpoints with fewer fields. Zalo accepted a real receipt in a direct chat on 23 December 2026. A group has not been checked.
 
 | Chat | Command | Request |
 | --- | --- | --- |
@@ -463,7 +463,7 @@ The bridge saves these fields with each message from another person, but only wh
 
 ## Typing
 
-Evidence: `sendIsTyping` and `_processRawMessages` in the web client, and `ctdozlite` for sending. The bridge has not sent the signal to a real account, and has not recognized a real one yet.
+Evidence: `sendIsTyping` and `_processRawMessages` in the web client, and `ctdozlite` for sending. Sending was reported working on 23 December 2026. The bridge has not recognized a real incoming signal yet.
 
 | Chat | Command | Request | Parameters |
 | --- | --- | --- | --- |

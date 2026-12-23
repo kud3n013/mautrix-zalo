@@ -51,7 +51,7 @@ func TestSendTyping(t *testing.T) {
 	if err := typing("3003", false); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{`POST /api/message/typing {"destType":0,"imei":"test-device","toid":"2002"}`, `POST /api/group/typing {"grid":"42","imei":"test-device"}`}; !slices.Equal(got, want) {
+	if want := []string{`POST /api/message/typing {"destType":3,"imei":"test-device","toid":"2002"}`, `POST /api/group/typing {"grid":"42","imei":"test-device"}`}; !slices.Equal(got, want) {
 		t.Fatalf("got %q", got)
 	}
 	reply = `{"error_code":7}`

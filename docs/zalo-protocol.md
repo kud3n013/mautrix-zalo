@@ -467,10 +467,12 @@ Evidence: `sendIsTyping` and `_processRawMessages` in the web client, and `ctdoz
 
 | Chat | Command | Request | Parameters |
 | --- | --- | --- | --- |
-| Direct | 11144 | `POST /api/message/typing`, chat service | `toid`, `destType` 0, `imei` |
+| Direct | 11144 | `POST /api/message/typing`, chat service | `toid`, `destType` 3, `imei` |
 | Group | 11196 | `POST /api/group/typing`, group service | `grid`, `imei` |
 
 The web client sends the signal at most every 10 seconds while someone types. There is no signal for the end. It shows a received signal for 10 seconds.
+
+`destType` is `DEST_TYPING` in the web client: 3 for a person and 5 for an official account. `ctdozlite` sends 0, which does not match.
 
 **Receiving.** The signal is in the list `actions` of a control frame. Real frames of command 602 have been seen, but their content was not logged. An action has `act_type` `typing`, and `act` `typing` or `gtyping`. Its `data` is a JSON object **without** the outer braces, with `uid`, `gid` for a group, `ts` in milliseconds and `isPC`. `ctdozlite` looks for the signal in `controls` instead, which does not match the web client. The bridge follows the web client. The action `fsending`, for a file that is being sent, is ignored.
 

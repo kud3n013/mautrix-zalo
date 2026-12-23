@@ -78,7 +78,8 @@ func (c *ZaloClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.Matri
 }
 
 // sendTyping follows sendIsTyping in the web client: command 11144 for a direct
-// chat and 11196 for a group. destType 0 is a person.
+// chat and 11196 for a group. destType 3 is a person
+// (DEST_TYPING.USER).
 func (s *liveSession) sendTyping(ctx context.Context, chatID string) error {
 	s.mu.RLock()
 	host, path := firstOr(s.meta.ServiceMap.Chat, transport.SMSStaleHost), "/api/message/typing"
@@ -87,7 +88,7 @@ func (s *liveSession) sendTyping(ctx context.Context, chatID string) error {
 		host, path = firstOr(s.meta.ServiceMap.Group, ""), "/api/group/typing"
 		payload["grid"] = strings.TrimPrefix(chatID, zalolib.GroupIDPrefix)
 	} else {
-		payload["toid"], payload["destType"] = chatID, 0
+		payload["toid"], payload["destType"] = chatID, 3
 	}
 	s.mu.RUnlock()
 	if host == "" {

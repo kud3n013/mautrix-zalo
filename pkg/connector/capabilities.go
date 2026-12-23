@@ -18,11 +18,12 @@ func (z *ZaloConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
 }
 
 func (z *ZaloConnector) GetBridgeInfoVersion() (info, capabilities int) {
-	return 2, 7
+	return 2, 8
 }
 
 // Mark these paths partial: unknown stickers become photos and fresh
-// video/voice sends can fall back to ordinary files. Only photo sends carry captions.
+// video/voice sends can fall back to ordinary files. Only a photo carries its
+// caption. For other files it becomes a separate text.
 func mediaFeatures(mime string, caption event.CapabilitySupportLevel) *event.FileFeatures {
 	return &event.FileFeatures{
 		MimeTypes: map[string]event.CapabilitySupportLevel{mime: event.CapLevelPartialSupport},
@@ -31,14 +32,14 @@ func mediaFeatures(mime string, caption event.CapabilitySupportLevel) *event.Fil
 }
 
 var roomCaps = &event.RoomFeatures{
-	ID: "fi.mau.zalo.capabilities.polls.v8",
+	ID: "fi.mau.zalo.capabilities.v9",
 	File: event.FileFeatureMap{
 		event.MsgImage:      mediaFeatures("image/*", event.CapLevelPartialSupport),
 		event.CapMsgSticker: mediaFeatures("image/*", event.CapLevelRejected),
-		event.MsgFile:       mediaFeatures("*/*", event.CapLevelRejected),
-		event.MsgVideo:      mediaFeatures("video/*", event.CapLevelRejected),
-		event.CapMsgGIF:     mediaFeatures("*/*", event.CapLevelRejected),
-		event.MsgAudio:      mediaFeatures("audio/*", event.CapLevelRejected),
+		event.MsgFile:       mediaFeatures("*/*", event.CapLevelPartialSupport),
+		event.MsgVideo:      mediaFeatures("video/*", event.CapLevelPartialSupport),
+		event.CapMsgGIF:     mediaFeatures("*/*", event.CapLevelPartialSupport),
+		event.MsgAudio:      mediaFeatures("audio/*", event.CapLevelPartialSupport),
 		event.CapMsgVoice:   mediaFeatures("audio/*", event.CapLevelRejected),
 	},
 	Reply:               event.CapLevelPartialSupport, // text replies only

@@ -76,6 +76,11 @@ func (c *ZaloClient) sendQueuedMessage(ctx context.Context, msg *bridgev2.Matrix
 	sender, ok := c.session.(identifiedTextSender)
 	if !ok || c.connector == nil || c.connector.delivery == nil {
 		if msg.Content.MsgType != event.MsgText {
+			if request, err := matrixMediaRequest(msg.Content, chat); err != nil {
+				return RemoteMessage{}, err
+			} else if separateCaption(msg.Content, request.Kind) != "" {
+				return RemoteMessage{}, bridgev2.ErrCaptionsNotAllowed
+			}
 			return c.sendAttachment(ctx, msg.Content, chat, nextClientID(), nil)
 		}
 		return c.session.SendText(ctx, chat, msg.Content.Body)
@@ -87,7 +92,9 @@ func (c *ZaloClient) sendQueuedMessage(ctx context.Context, msg *bridgev2.Matrix
 	lock.Lock()
 	defer lock.Unlock()
 	payload, mentions := c.outgoingMentions(ctx, msg)
+	var caption *outgoingJob
 	if msg.Content.MsgType != event.MsgText {
+		caption = c.captionJob(ctx, msg)
 		raw, err := json.Marshal(msg.Content)
 		if err != nil {
 			return RemoteMessage{}, err
@@ -101,8 +108,17 @@ func (c *ZaloClient) sendQueuedMessage(ctx context.Context, msg *bridgev2.Matrix
 	s := c.connector.delivery
 	login := string(c.login.ID)
 	// Never replace a job on Matrix redelivery, even after a crash.
-	_, err := s.db.Exec(ctx, `INSERT INTO zalo_outbox(login_id,mxid,chat,room,sender,txn,client_id,kind,body,state,quote,mentions)
+	err := s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		res, err := s.db.Exec(ctx, `INSERT INTO zalo_outbox(login_id,mxid,chat,room,sender,txn,client_id,kind,body,state,quote,mentions)
  VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued',$10,$11) ON CONFLICT(login_id,mxid) DO NOTHING`, login, msg.Event.ID, chat, msg.Event.RoomID, msg.Event.Sender, msg.InputTransactionID, nextClientID(), msg.Content.MsgType, payload, quote, encodeMentions(mentions))
+		if err != nil || caption == nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return err
+		}
+		return s.holdCaption(ctx, caption)
+	})
 	if err != nil {
 		return RemoteMessage{}, err
 	}
@@ -113,7 +129,11 @@ func (c *ZaloClient) sendQueuedMessage(ctx context.Context, msg *bridgev2.Matrix
 	if j.chat != chat || j.room != string(msg.Event.RoomID) || j.sender != string(msg.Event.Sender) {
 		return RemoteMessage{}, errors.New("zalo: outgoing identity mismatch")
 	}
-	return c.submit(ctx, sender, &j)
+	sent, err := c.submit(ctx, sender, &j)
+	if err == nil && caption != nil {
+		c.submitCaption(ctx, sender, caption.mxid)
+	}
+	return sent, err
 }
 
 // The write-ahead 'uncertain' state is essential: a restart between POST
@@ -221,12 +241,19 @@ func (c *ZaloClient) submitMedia(ctx context.Context, j *outgoingJob) (RemoteMes
 	}
 	// A permanent preparation failure or explicit refusal cannot be recovered
 	// by retrying. Release later jobs and clear the Matrix decryption metadata.
-	res, dbErr := s.db.Exec(context.WithoutCancel(ctx), "UPDATE zalo_outbox SET state='rejected',body='' WHERE login_id=$1 AND mxid=$2 AND state=$3", j.login, j.mxid, j.state)
-	if dbErr != nil {
-		return RemoteMessage{}, dbErr
-	}
-	if n, e := res.RowsAffected(); e != nil || n != 1 {
-		return RemoteMessage{}, errSendUnknown
+	err = s.db.DoTxn(context.WithoutCancel(ctx), nil, func(ctx context.Context) error {
+		res, err := s.db.Exec(ctx, "UPDATE zalo_outbox SET state='rejected',body='' WHERE login_id=$1 AND mxid=$2 AND state=$3", j.login, j.mxid, j.state)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errSendUnknown
+		}
+		_, err = s.dropCaption(ctx, j.login, j.mxid)
+		return err
+	})
+	if err != nil {
+		return RemoteMessage{}, err
 	}
 	j.state, j.body = "rejected", ""
 	return RemoteMessage{}, errUploadRejected
@@ -243,7 +270,13 @@ func (s *deliveryStore) confirmSend(ctx context.Context, j *outgoingJob, sent Re
 }
 
 func (s *deliveryStore) accept(ctx context.Context, j *outgoingJob, mid string, ts int64) error {
-	_, err := s.db.Exec(ctx, "UPDATE zalo_outbox SET state='accepted',remote_id=$3,ts=$4,body='',quote='',mentions='' WHERE login_id=$1 AND mxid=$2", j.login, j.mxid, mid, ts)
+	err := s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		_, err := s.db.Exec(ctx, "UPDATE zalo_outbox SET state='accepted',remote_id=$3,ts=$4,body='',quote='',mentions='' WHERE login_id=$1 AND mxid=$2", j.login, j.mxid, mid, ts)
+		if err != nil || j.kind == string(event.MsgText) {
+			return err
+		}
+		return s.releaseCaption(ctx, j.login, j.mxid)
+	})
 	if err == nil {
 		j.state = "accepted"
 		j.remote = mid
@@ -339,12 +372,19 @@ func (c *ZaloClient) finishSend(ctx context.Context, j *outgoingJob) error {
 			return err
 		}
 		part = &database.Message{ID: mid, MXID: id.EventID(j.mxid), Room: key, SenderMXID: id.UserID(j.sender), SenderID: c.remoteUserID, Timestamp: time.UnixMilli(j.ts), SendTxnID: networkid.RawTransactionID(j.txn), Metadata: &MessageMetadata{RemoteID: j.remote}}
+		if j.isCaption() {
+			// The event belongs to the file. This row keeps the phone history
+			// from adding the text to Beeper a second time.
+			part.SetFakeMXID()
+		}
 		if err = br.DB.Message.Insert(ctx, part); err != nil {
 			return err
 		}
-		c.sendJobStatus(ctx, j, bridgev2.MessageStatus{Status: event.MessageStatusSuccess})
+		if !j.isCaption() {
+			c.sendJobStatus(ctx, j, bridgev2.MessageStatus{Status: event.MessageStatusSuccess})
+		}
 	}
-	if part.Room.ID != networkid.PortalID(j.chat) || part.Room.Receiver != c.login.ID || part.MXID != id.EventID(j.mxid) || part.SenderID != c.remoteUserID {
+	if part.Room.ID != networkid.PortalID(j.chat) || part.Room.Receiver != c.login.ID || (part.MXID != id.EventID(j.mxid) && !(j.isCaption() && part.HasFakeMXID())) || part.SenderID != c.remoteUserID {
 		return errors.New("zalo: delivery mapping mismatch")
 	}
 	return c.connector.delivery.closeJob(ctx, j)
@@ -459,7 +499,9 @@ func (c *ZaloClient) retryJob(ctx context.Context, sender identifiedTextSender, 
 			c.sendJobStatus(ctx, j, errUploadRejected)
 			return nil
 		}
-		if errors.Is(err, errSendUnknown) {
+		if errors.Is(err, errSendUnknown) && j.isCaption() {
+			c.captionNotice(ctx, j, captionUnconfirmed)
+		} else if errors.Is(err, errSendUnknown) {
 			c.sendJobStatus(ctx, j, errSendUnknown)
 		}
 		if err != nil {

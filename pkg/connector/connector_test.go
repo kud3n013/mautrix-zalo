@@ -364,7 +364,7 @@ func TestCapabilitiesAreNotALiveMessenger(t *testing.T) {
 		t.Fatalf("caps advertise features that are not implemented: %+v", caps)
 	}
 	info, capVersion := (&ZaloConnector{}).GetBridgeInfoVersion()
-	if info != 2 || capVersion != 7 {
+	if info != 2 || capVersion != 8 {
 		t.Fatalf("versions %d %d", info, capVersion)
 	}
 	if roomCaps.Reaction != event.CapLevelFullySupported || roomCaps.ReactionCount != 0 || len(roomCaps.AllowedReactions) != 6 {

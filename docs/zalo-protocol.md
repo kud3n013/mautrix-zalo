@@ -439,6 +439,8 @@ The bridge saves these fields with each message from another person, but only wh
 
 **Uploads.** Outgoing files are sent in parts of 1 MiB. A control message or the answer to the last part gives the address of the finished file. A separate request then delivers the message. Photos use the HD photo route.
 
+**Captions.** The photo request has the field `desc`. The file request (`asyncfile/msg`) has no such field in the web client. A video has a `title`, which the bridge leaves empty: no source shows that Zalo displays a title that a client sends, and a video can still fall back to a file. The bridge sends these captions as a text instead.
+
 **Video and voice.** They are sent as native Zalo video and voice when the format fits. Otherwise the original bytes go through the file route.
 
 **Stickers.** Before it sends a native sticker, the bridge checks the sticker ID and the image against Zalo's catalog. For incoming stickers it prefers verified animated files, and turns PNG strips into GIFs.

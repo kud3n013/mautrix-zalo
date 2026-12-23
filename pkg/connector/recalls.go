@@ -254,8 +254,10 @@ func (c *ZaloClient) HandleMatrixMessageRemove(ctx context.Context, msg *bridgev
 	err := c.recallOwnMessage(ctx, msg)
 	if err != nil {
 		c.explainFailedRecall(ctx, msg.Portal, err)
+		return err
 	}
-	return err
+	c.recallCaption(ctx, msg.TargetMessage)
+	return nil
 }
 
 func (c *ZaloClient) recallOwnMessage(ctx context.Context, msg *bridgev2.MatrixMessageRemove) error {

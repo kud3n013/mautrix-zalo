@@ -29,6 +29,7 @@ An item is done when it passes the checks in the [development guide](docs/develo
 | Needs live check | Group members | Zalo to Beeper | Known | The import works: its first version added 1,245 people to 69 groups. Four groups with 110 to 992 members list only 2 to 8 people, because their leaders hide the list (`hidden` in the log). The other 66 groups count as `complete`, and nobody was removed by mistake. The largest full list seen had 64 members, so a really large group is still untested. It now covers whole groups, and follows people who join and leave through control signals, with a check of the group versions every 15 minutes. Still to confirm: one person joining and one leaving, because no real signal has been seen yet. If any group counts as `short` in the log line "Checked Zalo group members", look for another cause. |
 | Needs live check | Call notifications | Zalo to Beeper | Known | Built for voice and video calls, direct and in groups that are already bridged. The signal and its fields come from Zalo's web client and two other clients. Confirmed with a direct video call that was answered: the full signal arrives while the phone rings. The alert is plain text, because Beeper's call button can't open Zalo. A cancelled voice call was seen too. Group calls were skipped at first because `groupId` is a 32-bit ID; the bridge now uses `groupNoiseId`, which no reference client explains, and alerts only if it matches a bridged group. The group alert has worked. Zalo sent no log entry for four group calls, so the bridge writes the receipt from the signal that ends the call. Missed and answered group receipts have worked. Still to confirm: that group messages appear as the caller, which relies on the undocumented `mapNoiseId`, the declined group receipt (`reason` 2, seen in one real call), and a declined direct call. Search the log for `Zalo call signal` after a test call. |
 | Needs live check | Read receipts | Beeper to Zalo | Known | Built for direct and group chats, from the web client's code. Off by default, because others can see it. Turn it on with `network.send_read_receipts`. Still to confirm: that the other person sees "seen" in a direct chat and in a group, and that the unread count on your phone goes away. |
+| Needs live check | Captions on videos and files | Beeper to Zalo | Known | Zalo's file request has no caption, so the text follows the file as its own message. It is sent only after Zalo has accepted the file, and survives a restart. Deleting the message in Beeper recalls both. Still to confirm in a direct chat and a group: the order, that the text appears once in Zalo and not a second time in Beeper, and the recall. |
 | Open | Typing | Beeper to Zalo, then incoming | Known | Lowest priority in this group. |
 
 ## 3. Polls
@@ -44,7 +45,6 @@ Polls belong to group chats. Synced history shows them as text. All three parts 
 
 ## 4. Later
 
-- [ ] Captions on videos and files. Only photos support them now.
 - [ ] Location messages.
 - [ ] Start a new chat from Beeper.
 - [ ] More than one Zalo login.

@@ -120,8 +120,8 @@ func matrixMediaRequest(content *event.MessageEventContent, conversationID strin
 	default:
 		return zalolib.SendRequest{}, fmt.Errorf("%w %s", bridgev2.ErrUnsupportedMessageType, content.MsgType)
 	}
-	if request.Text != "" && request.Kind != zalolib.SendPhoto {
-		return zalolib.SendRequest{}, bridgev2.ErrCaptionsNotAllowed
+	if separateCaption(content, request.Kind) != "" {
+		request.Text = "" // Sent by its own job.
 	}
 	if err := request.Validate(); err != nil {
 		return zalolib.SendRequest{}, err

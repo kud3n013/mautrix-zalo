@@ -319,7 +319,7 @@ Leaders of a Zalo community can hide the member list. Beeper then shows only the
 
 - One Beeper user and one Zalo login.
 - You can't start a chat, send a location or show typing. End-to-end encrypted Zalo chats and call audio or video are not supported.
-- Files can be up to 100 MiB. Only photos can have a caption.
+- Files can be up to 100 MiB. Zalo shows a caption only on photos. For other files the caption follows as a separate text, and deleting the file in Beeper recalls both. This has not been checked with real chats yet.
 - Files that Zalo no longer offers can't be recovered. You see a preview or a notice instead.
 - History can only contain what your phone sends. A message that arrives late from history can be missing in the middle of a chat. `!zalo sync-phone report` shows such gaps.
 - If the connection breaks at the wrong moment, the bridge can't tell whether Zalo received your message. Beeper then shows "Zalo delivery unconfirmed". Look in Zalo before you send it again.

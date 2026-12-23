@@ -12,6 +12,7 @@ This document is for people who work on the Zalo side of the bridge. It records 
 - [Recalled and deleted messages](#recalled-and-deleted-messages)
 - [Polls](#polls)
 - [Call signals](#call-signals)
+- [Locations](#locations)
 - [Read receipts](#read-receipts)
 - [Attachments](#attachments)
 
@@ -410,6 +411,14 @@ Few real calls have been seen, so the debug log records shapes:
 | `Zalo control socket authenticated` | The queues that the server offers |
 
 Names, user IDs, tokens, relay addresses and message content are not logged.
+
+## Locations
+
+Evidence: the web client's code. `ctdozlite` reads the same fields and several other names for them. The bridge has not seen a real location yet.
+
+**Receiving.** The `msgType` is `chat.location.new`. `content` has `title` and `description`. `content.params` is a JSON string with `latitude`, `longitude`, `placeId`, `isUserLocation` and `srcId`. The web client itself builds a map link from the coordinates. The bridge does the same and ignores `href`. Without valid coordinates it writes a notice. Imported phone history shows a location as text, as before.
+
+**Sending is not supported.** The web client can only forward an existing location through `/api/message/forward` or `/api/group/forward`, with `title`, `desc`, `appId`, `lat`, `lon` and `placeId`. A location from Beeper has no `placeId`, and no source shows what Zalo does without one. Beeper is told that locations can't be sent.
 
 ## Read receipts
 

@@ -148,6 +148,8 @@ func quotePreview(kind zalolib.LiveKind, text, file string) string {
 		return "[Tin nhắn thoại]"
 	case zalolib.LiveKindSticker:
 		return "[Sticker]"
+	case zalolib.LiveKindLocation:
+		return clipPreview(strings.TrimSpace("[Vị trí] " + text))
 	case zalolib.LiveKindFile:
 		return clipPreview(strings.TrimSpace("[Tập tin] " + file))
 	}
@@ -168,6 +170,9 @@ func liveQuotePreview(msg zalolib.LiveMessage) string {
 	file := ""
 	if msg.Media != nil {
 		file = msg.Media.Title
+	}
+	if msg.Location != nil {
+		return quotePreview(msg.Kind, msg.Location.Description, "")
 	}
 	return quotePreview(msg.Kind, msg.Text, file)
 }

@@ -401,6 +401,7 @@ const (
 	WireTypeReaction    = "chat.reaction"
 	WireTypeRecommended = "chat.recommended"
 	WireTypeWebContent  = "chat.webcontent"
+	WireTypeLocation    = "chat.location.new"
 	WireTypeUndo        = "chat.undo"
 	WireTypeDelete      = "chat.delete"
 )
@@ -452,6 +453,7 @@ type LiveKind string
 const (
 	LiveKindText          LiveKind = "text"
 	LiveKindLink          LiveKind = "link"
+	LiveKindLocation      LiveKind = "location"
 	LiveKindPhoto         LiveKind = "photo"
 	LiveKindDoodle        LiveKind = "doodle"
 	LiveKindGIF           LiveKind = "gif"
@@ -672,6 +674,8 @@ type LiveMessage struct {
 	Seen *SeenItem `json:",omitempty"`
 	// Poll is set for LiveKindPoll. The sender is empty unless NamesSender.
 	Poll *LivePoll `json:",omitempty"`
+	// Location is set for LiveKindLocation.
+	Location *LiveLocation `json:",omitempty"`
 	// Unsupported is set when the payload was recognized but cannot be
 	// rendered (unknown wire type, media without a URL, invalid reaction,
 	// sticker without ids).
@@ -950,6 +954,9 @@ func classifyLiveContent(msg *LiveMessage, raw json.RawMessage) {
 		return
 	case WireTypePoll:
 		classifyLivePoll(msg, contentObject(raw))
+		return
+	case WireTypeLocation:
+		classifyLiveLocation(msg, contentObject(raw))
 		return
 	case WireTypeWebContent:
 		obj := contentObject(raw)

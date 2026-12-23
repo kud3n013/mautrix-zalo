@@ -31,6 +31,7 @@ You run the bridge yourself, on your own computer or server. It signs in to Zalo
 | Voice notes | Yes | Experimental: voice bubble up to 1 MiB after conversion, otherwise a file |
 | Files and other audio | Yes, if the file can still be downloaded | Experimental: the original file |
 | Stickers | Yes, animated when possible | Experimental: the matching Zalo sticker, otherwise a photo or file |
+| Locations | Not checked yet. Shown with a map link | No |
 | Replies | Partly checked | Partly checked, text only |
 | Mentions in groups | Partly checked | Partly checked, text only |
 | Reactions ¹ | Partly checked | Partly checked, six emoji |

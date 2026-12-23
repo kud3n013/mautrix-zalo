@@ -23,6 +23,8 @@ type Config struct {
 
 	// SendReadReceipts tells Zalo what was read in Beeper. Others can see it.
 	SendReadReceipts bool `yaml:"send_read_receipts"`
+	// SendTyping tells Zalo while this user types. Others can see it.
+	SendTyping bool `yaml:"send_typing"`
 
 	displaynameTemplate *template.Template `yaml:"-"`
 }
@@ -93,6 +95,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Bool, "phone_sync_on_login")
 	helper.Copy(up.Bool, "call_start_notices")
 	helper.Copy(up.Bool, "send_read_receipts")
+	helper.Copy(up.Bool, "send_typing")
 }
 
 func (z *ZaloConnector) GetConfig() (example string, data any, upgrader up.Upgrader) {

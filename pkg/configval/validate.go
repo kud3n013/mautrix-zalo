@@ -58,6 +58,8 @@ type Network struct {
 	CallStartNotices *bool
 	// SendReadReceipts is nil when the key is absent (default off).
 	SendReadReceipts *bool
+	// SendTyping is nil when the key is absent (default off).
+	SendTyping *bool
 }
 
 // PollInterval returns the configured interval. It does not start a poller.
@@ -183,6 +185,7 @@ var defaultNetworkKeys = map[string]struct{}{
 	"phone_sync_on_login":   {},
 	"call_start_notices":    {},
 	"send_read_receipts":    {},
+	"send_typing":           {},
 }
 
 // forbiddenNetworkKeys are rejected even if a caller allow-lists them.
@@ -362,6 +365,12 @@ func validateNetworkMap(m map[string]any, opt Options) (Network, error) {
 				return Network{}, fmt.Errorf("%w: send_read_receipts must be a boolean", ErrNetwork)
 			}
 			net.SendReadReceipts = &b
+		case "send_typing":
+			b, ok := v.(bool)
+			if !ok {
+				return Network{}, fmt.Errorf("%w: send_typing must be a boolean", ErrNetwork)
+			}
+			net.SendTyping = &b
 		}
 	}
 	if !seenDisplay || !seenPoll {

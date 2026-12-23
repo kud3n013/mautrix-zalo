@@ -67,6 +67,7 @@ type ZaloClient struct {
 	calls           callTracker
 	members         memberSync
 	friendCache     friendList
+	typing          typingThrottle
 }
 
 type remoteAvatarDownloader interface {

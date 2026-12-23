@@ -186,6 +186,8 @@ An older page does not wait forever. If Zalo can be reached but the link still f
 | Reaction from Zalo | Read only from the realtime stream. Waits up to 10 minutes for its message. Reactions from before the first use are ignored |
 | Reaction from Beeper | Tried once more after a timeout or Zalo's error code 112 |
 | Read receipt from Beeper | Only with `network.send_read_receipts`. One attempt. After an error the next receipt covers the same messages again |
+| Typing from Beeper | Only with `network.send_typing`. At most once every 10 seconds for each chat, without a retry |
+| Typing from Zalo | Read only from the realtime stream, shown for 10 seconds, and only in chats that are already in Beeper |
 | Call alert | Only for a call that started to ring at most 60 seconds ago. Each call gives one alert |
 
 The details are in the protocol notes: [recalls](zalo-protocol.md#recalled-and-deleted-messages) and [calls](zalo-protocol.md#call-signals).

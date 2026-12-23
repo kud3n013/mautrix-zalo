@@ -32,7 +32,7 @@ An item is done when it passes the checks in the [development guide](docs/develo
 | Needs live check | Captions on videos and files | Beeper to Zalo | Known | Zalo's file request has no caption, so the text follows the file as its own message. It is sent only after Zalo has accepted the file, and survives a restart. Deleting the message in Beeper recalls both. Still to confirm in a direct chat and a group: the order, that the text appears once in Zalo and not a second time in Beeper, and the recall. |
 | Needs live check | Location messages | Zalo to Beeper | Known | Built for direct and group chats from the web client's code. Beeper gets a Matrix location, with a map link in the text. Still to confirm: a chosen place and a current position, and how Beeper shows them on desktop and mobile. Live locations are not covered. |
 | Needs live check | Start a direct chat | Beeper to Zalo | Known | Built for friends, by name or ID, and for phone numbers, from the web client's code. It sends no message and no friend request. Still to confirm: that Beeper offers the search, a lookup by phone number, that a first message arrives in the new chat, and what Zalo answers when a stranger does not accept messages. |
-| Open | Typing | Beeper to Zalo, then incoming | Known | Lowest priority in this group. |
+| Needs live check | Typing | Both | Known | Built from the web client's code, for direct and group chats. Sending is off by default, because others can see it. Turn it on with `network.send_typing`. Typing from Zalo needs the realtime connection. Still to confirm: both directions, in a direct chat and in a group. |
 
 ## 3. Polls
 

@@ -4,6 +4,7 @@ package connector
 
 import (
 	"context"
+	"time"
 
 	"go.mau.fi/mautrix-zalo/pkg/zalolib"
 	"maunium.net/go/mautrix/bridgev2"
@@ -11,7 +12,12 @@ import (
 )
 
 func (z *ZaloConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
+	var typingRepeat time.Duration
+	if z != nil && z.Config.SendTyping {
+		typingRepeat = typingInterval
+	}
 	return &bridgev2.NetworkGeneralCapabilities{
+		TypingRepeatInterval: typingRepeat,
 		DisappearingMessages: false,
 		AggressiveUpdateInfo: false,
 		Provisioning: bridgev2.ProvisioningCapabilities{ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{
@@ -84,11 +90,16 @@ func (c *ZaloClient) GetCapabilities(ctx context.Context, portal *bridgev2.Porta
 	if portal != nil && portal.Portal != nil && zalolib.IsGroupConversationID(string(portal.ID)) {
 		caps = groupCaps
 	}
-	if c.sendsReadReceipts() {
-		own := *caps
-		own.ID += "+receipts"
-		own.ReadReceipts = true
-		caps = &own
+	receipts, typing := c.sendsReadReceipts(), c.sendsTyping()
+	if !receipts && !typing {
+		return caps
 	}
-	return caps
+	own := *caps
+	if own.ReadReceipts = receipts; receipts {
+		own.ID += "+receipts"
+	}
+	if own.TypingNotifications = typing; typing {
+		own.ID += "+typing"
+	}
+	return &own
 }

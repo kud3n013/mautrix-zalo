@@ -43,11 +43,11 @@ You run the bridge yourself, on your own computer or server. It signs in to Zalo
 | Read receipts | Best effort | Not checked yet. Off by default ² |
 | Start a direct chat | Not needed | Not checked yet: friends and phone numbers |
 | Message history from your phone | Yes | No |
-| Typing | No | No |
+| Typing ¹ | Not checked yet | Not checked yet. Off by default ² |
 
 ¹ Needs the realtime connection (`ZALO_CHAT_STREAM=1`, see [step 5](#5-start-the-bridge)). Without it, group members are still updated, but only every 15 minutes.
 
-² Other people can see it. Turn it on with [`network.send_read_receipts`](docs/configuration.md#options-you-can-change).
+² Other people can see it. Turn it on with [`network.send_read_receipts` or `network.send_typing`](docs/configuration.md#options-you-can-change).
 
 Incoming photos, files and voice notes in groups are not confirmed yet.
 
@@ -321,7 +321,7 @@ Leaders of a Zalo community can hide the member list. Beeper then shows only the
 ## Limitations
 
 - One Beeper user and one Zalo login.
-- You can't start a group, send a location or show typing. End-to-end encrypted Zalo chats and call audio or video are not supported.
+- You can't start a group or send a location. End-to-end encrypted Zalo chats and call audio or video are not supported.
 - Files can be up to 100 MiB. Zalo shows a caption only on photos. For other files the caption follows as a separate text, and deleting the file in Beeper recalls both. This has not been checked with real chats yet.
 - Files that Zalo no longer offers can't be recovered. You see a preview or a notice instead.
 - History can only contain what your phone sends. A message that arrives late from history can be missing in the middle of a chat. `!zalo sync-phone report` shows such gaps.

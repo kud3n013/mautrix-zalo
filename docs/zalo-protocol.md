@@ -15,6 +15,7 @@ This document is for people who work on the Zalo side of the bridge. It records 
 - [Finding people](#finding-people)
 - [Locations](#locations)
 - [Read receipts](#read-receipts)
+- [Typing](#typing)
 - [Attachments](#attachments)
 
 ## How sure we are
@@ -459,6 +460,19 @@ The encrypted parameters are `imei` and `msgInfos`. `msgInfos` is a JSON string 
 The web client makes one attempt, and does not try again after the errors 114 and -69.
 
 The bridge saves these fields with each message from another person, but only while `network.send_read_receipts` is on. It therefore sends nothing for older messages, for imported history, and for polls. A receipt covers the messages between the last read position and the new one. If there is no last position, it covers only the message that was read. A private read receipt in Beeper is not passed on.
+
+## Typing
+
+Evidence: `sendIsTyping` and `_processRawMessages` in the web client, and `ctdozlite` for sending. The bridge has not sent the signal to a real account, and has not recognized a real one yet.
+
+| Chat | Command | Request | Parameters |
+| --- | --- | --- | --- |
+| Direct | 11144 | `POST /api/message/typing`, chat service | `toid`, `destType` 0, `imei` |
+| Group | 11196 | `POST /api/group/typing`, group service | `grid`, `imei` |
+
+The web client sends the signal at most every 10 seconds while someone types. There is no signal for the end. It shows a received signal for 10 seconds.
+
+**Receiving.** The signal is in the list `actions` of a control frame. Real frames of command 602 have been seen, but their content was not logged. An action has `act_type` `typing`, and `act` `typing` or `gtyping`. Its `data` is a JSON object **without** the outer braces, with `uid`, `gid` for a group, `ts` in milliseconds and `isPC`. `ctdozlite` looks for the signal in `controls` instead, which does not match the web client. The bridge follows the web client. The action `fsending`, for a file that is being sent, is ignored.
 
 ## Attachments
 

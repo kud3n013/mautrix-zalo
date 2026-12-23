@@ -22,3 +22,7 @@ call_start_notices: true
 # you read their messages, so this is off by default. It covers only messages
 # that arrive while it is on.
 send_read_receipts: false
+
+# Tell Zalo while you are typing in Beeper. Other people can see it, so this is
+# off by default.
+send_typing: false

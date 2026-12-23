@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -15,6 +16,8 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
+
+	"go.mau.fi/mautrix-zalo/pkg/netpolicy"
 )
 
 // drainHistory requests pages the way the backfill queue does, keeping the cursor
@@ -144,4 +147,45 @@ func TestHistoryPageSkipsUnreachableHost(t *testing.T) {
 			t.Fatal(calls)
 		}
 	})
+}
+
+// One old photo whose server took 37 seconds to answer 502 held up the import
+// for almost four minutes. Quick failures and dropped transfers keep their retries.
+func TestHistoryPageAsksSlowLinkOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		queued bool
+		wait   time.Duration
+		resp   netpolicy.Response
+		err    error
+		calls  int
+	}{
+		{"slow 502", true, 37 * time.Second, netpolicy.Response{StatusCode: 502}, nil, 1},
+		{"slow timeout", true, 2 * time.Minute, netpolicy.Response{}, context.DeadlineExceeded, 1},
+		{"quick 502", true, time.Second, netpolicy.Response{StatusCode: 502}, nil, 6},
+		{"dropped transfer", true, 37 * time.Second, netpolicy.Response{}, io.ErrUnexpectedEOF, 6},
+		{"recent messages", false, 37 * time.Second, netpolicy.Response{StatusCode: 502}, nil, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				fetch := func(ctx context.Context, raw string) ([]byte, string, error) {
+					resp, err := fetchMediaWithRetry(ctx, raw, func(context.Context, netpolicy.Request) (netpolicy.Response, error) {
+						calls++
+						time.Sleep(tc.wait)
+						return tc.resp, tc.err
+					})
+					if err != nil {
+						return nil, "", &mediaDownloadError{reason: downloadFailureReason(err)}
+					}
+					return nil, "", &mediaDownloadError{status: resp.StatusCode, reason: fmt.Sprintf("HTTP %d", resp.StatusCode)}
+				}
+				row := historyRow{ChatID: "1111", MsgID: "1", Kind: "photo", MediaURL: "https://f1-zpg.zdn.vn/p"}
+				part, err := (&historyPage{queued: tc.queued}).transfer(t.Context(), &historyUploadBot{}, "!r:test", row, fetch)
+				if !errors.Is(err, errHistoryTransfer) || part.Content.MsgType != event.MsgNotice || calls != tc.calls {
+					t.Fatal(calls, part, err)
+				}
+			})
+		})
+	}
 }

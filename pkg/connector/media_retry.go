@@ -202,6 +202,7 @@ func (p *historyPage) transfer(ctx context.Context, up mediaUploader, room id.Ro
 			return nil, err
 		}
 		q := queuedTransfer{up: up, fetch: fetch}
+		started := time.Now()
 		part = convertHistoryRow(ctx, &q, room, row, q.download)
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -213,6 +214,10 @@ func (p *historyPage) transfer(ctx context.Context, up mediaUploader, room id.Ro
 		unreachable = nil
 		if p.download = errors.As(q.pending, &download); p.download && p.queued && host != "" && (download.reason == downloadTimeout || download.reason == "network") {
 			unreachable = download
+		}
+		// The page behind a slow link blocks the import of every other chat.
+		if p.download && p.queued && slowMediaFailure(started, download.reason) {
+			break
 		}
 	}
 	if unreachable != nil {

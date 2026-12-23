@@ -616,12 +616,26 @@ func downloadFailureReason(err error) string {
 	}
 }
 
+// slowMediaAnswer separates a brief failure from a server that spends a long
+// time on a file it cannot deliver. Zalo takes about 37 seconds to answer 502
+// for some old photos, and asking again only repeats the wait.
+const slowMediaAnswer = 10 * time.Second
+
+// A dropped transfer may be a large file that was arriving, so it never counts.
+func slowMediaFailure(started time.Time, reason string) bool {
+	return reason != downloadInterrupted && time.Since(started) > slowMediaAnswer
+}
+
 // Only downloads are idempotent here. Retry once for short-lived network
 // failures, never for a rejected URL, expired link, or cancelled job.
 func fetchMediaWithRetry(ctx context.Context, rawURL string, do liveDoFunc) (netpolicy.Response, error) {
 	req := netpolicy.Request{Method: "GET", URL: rawURL}
+	started := time.Now()
 	resp, err := do(ctx, req)
 	reason := downloadFailureReason(err)
+	if slowMediaFailure(started, reason) {
+		return resp, err
+	}
 	if !(reason == downloadTimeout || reason == downloadInterrupted || resp.StatusCode == 408 || resp.StatusCode == 500 ||
 		resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504) {
 		return resp, err

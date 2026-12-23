@@ -21,6 +21,9 @@ type Config struct {
 	// CallStartNotices posts a message in the chat when a Zalo call rings.
 	CallStartNotices *bool `yaml:"call_start_notices"`
 
+	// SendReadReceipts tells Zalo what was read in Beeper. Others can see it.
+	SendReadReceipts bool `yaml:"send_read_receipts"`
+
 	displaynameTemplate *template.Template `yaml:"-"`
 }
 
@@ -89,6 +92,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Int, "poll_interval_seconds")
 	helper.Copy(up.Bool, "phone_sync_on_login")
 	helper.Copy(up.Bool, "call_start_notices")
+	helper.Copy(up.Bool, "send_read_receipts")
 }
 
 func (z *ZaloConnector) GetConfig() (example string, data any, upgrader up.Upgrader) {

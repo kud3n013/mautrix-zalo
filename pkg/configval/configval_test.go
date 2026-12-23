@@ -53,6 +53,7 @@ func TestNetworkRejects(t *testing.T) {
 		{"define", "displayname_template: '{{define \"x\"}}{{end}}{{.UserID}}'\npoll_interval_seconds: 5\n", ErrNetwork},
 		{"unknown", "displayname_template: '{{.UserID}}'\npoll_interval_seconds: 5\nsync_page_size: 20\n", ErrNetwork},
 		{"call notices", "displayname_template: '{{.UserID}}'\npoll_interval_seconds: 5\ncall_start_notices: 1\n", ErrNetwork},
+		{"read receipts", "displayname_template: '{{.UserID}}'\npoll_interval_seconds: 5\nsend_read_receipts: 1\n", ErrNetwork},
 		{"endpoint", "displayname_template: '{{.UserID}}'\npoll_interval_seconds: 5\nbase_url: https://public.example.test\n", ErrNetwork},
 		{"cookie", "displayname_template: '{{.UserID}}'\npoll_interval_seconds: 5\nzpw_sek: sek-SENTINEL-9f3a\n", ErrSecretInConfig},
 		{"tab", "displayname_template:\t'{{.UserID}}'\npoll_interval_seconds: 5\n", ErrSyntax},

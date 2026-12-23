@@ -3,6 +3,7 @@
 package connector
 
 import (
+	"go.mau.fi/mautrix-zalo/pkg/zalolib"
 	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/status"
 )
@@ -81,6 +82,8 @@ type MessageMetadata struct {
 	Preview string `json:"preview,omitempty"`
 	// PollCard identifies the version of a poll that Beeper shows.
 	PollCard string `json:"poll_card,omitempty"`
+	// Seen is kept for read receipts, and only while they are turned on.
+	Seen *zalolib.SeenItem `json:"seen,omitempty"`
 }
 
 func statusRemoteProfile(account RemoteAccount) status.RemoteProfile {

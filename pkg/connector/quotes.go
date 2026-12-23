@@ -198,6 +198,9 @@ func (c *ZaloClient) linkLiveQuote(ctx context.Context, portal *bridgev2.Portal,
 	if converted.Parts[0].DBMetadata == nil {
 		converted.Parts[0].DBMetadata = &MessageMetadata{Preview: liveQuotePreview(msg)}
 	}
+	if meta, ok := converted.Parts[0].DBMetadata.(*MessageMetadata); ok && c.sendsReadReceipts() {
+		meta.Seen = msg.Seen
+	}
 	if msg.Quote == nil {
 		return
 	}

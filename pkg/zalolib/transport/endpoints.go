@@ -126,7 +126,7 @@ const (
 	CmdMessageDeliveredV2 = 12117
 	CmdMessageSeenV2      = 12118
 	CmdGroupDeliveredV2   = 0
-	CmdGroupSeenV2        = 0
+	CmdGroupSeenV2        = 12124
 )
 
 // Endpoint describes one command in Zalo's HTTP API.

@@ -12,6 +12,7 @@ This document is for people who work on the Zalo side of the bridge. It records 
 - [Recalled and deleted messages](#recalled-and-deleted-messages)
 - [Polls](#polls)
 - [Call signals](#call-signals)
+- [Read receipts](#read-receipts)
 - [Attachments](#attachments)
 
 ## How sure we are
@@ -409,6 +410,28 @@ Few real calls have been seen, so the debug log records shapes:
 | `Zalo control socket authenticated` | The queues that the server offers |
 
 Names, user IDs, tokens, relay addresses and message content are not logged.
+
+## Read receipts
+
+Evidence: `sendSeen`, `sendSeenV2` and `sendGroupSeenV2` in the web client. `ctdozlite` uses the same endpoints with fewer fields. The bridge has not sent a receipt to a real account yet.
+
+| Chat | Command | Request |
+| --- | --- | --- |
+| Direct | 12118 | `POST /api/message/seenv2`, chat service |
+| Group | 12124 | `POST /api/group/seenv2`, group service |
+
+The encrypted parameters are `imei` and `msgInfos`. `msgInfos` is a JSON string with a list `data`, and with `senderId` (the other person) or `grid` (the group ID without `g`). The list names every message that was read, up to the newest 50:
+
+| Field | Value |
+| --- | --- |
+| `cmi`, `gmi` | `cliMsgId` and `msgId` |
+| `si`, `di` | `uidFrom` and `idTo`. In a direct chat `di` is `0`, in a group it is the bare group ID |
+| `mt` | The `msgType` of the message, such as `webchat` |
+| `st`, `at`, `cmd`, `ts` | The values that came with the message, or `-1` |
+
+The web client makes one attempt, and does not try again after the errors 114 and -69.
+
+The bridge saves these fields with each message from another person, but only while `network.send_read_receipts` is on. It therefore sends nothing for older messages, for imported history, and for polls. A receipt covers the messages between the last read position and the new one. If there is no last position, it covers only the message that was read. A private read receipt in Beeper is not passed on.
 
 ## Attachments
 

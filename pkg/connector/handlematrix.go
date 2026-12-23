@@ -129,24 +129,6 @@ func matrixMediaRequest(content *event.MessageEventContent, conversationID strin
 	return request, nil
 }
 
-func (c *ZaloClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.MatrixReadReceipt) error {
-	if c == nil || c.session == nil {
-		return ErrNotImplemented
-	}
-	if msg == nil || msg.Portal == nil || msg.Portal.Portal == nil || msg.Portal.ID == "" {
-		return fmt.Errorf("zalo: read receipt is missing a portal id")
-	}
-	var messageID string
-	if msg.ExactMessage != nil && msg.ExactMessage.ID != "" {
-		_, parsed, err := ParseMessageID(msg.ExactMessage.ID)
-		if err != nil {
-			return err
-		}
-		messageID = parsed
-	}
-	return c.session.MarkRead(ctx, string(msg.Portal.ID), messageID)
-}
-
 func (c *ZaloClient) sendAttachment(ctx context.Context, content *event.MessageEventContent, chat, clientID string, publish mediaPublishHook) (sent RemoteMessage, err error) {
 	media, ok := c.session.(matrixMediaSender)
 	if !ok || c.connector == nil || c.connector.Bridge == nil || c.connector.Bridge.Bot == nil {

@@ -1297,10 +1297,6 @@ func messageText(item map[string]any) string {
 	return ""
 }
 
-func (s *liveSession) MarkRead(context.Context, string, string) error {
-	return ErrNotImplemented
-}
-
 func (s *liveSession) Logout(context.Context) error { return nil }
 
 func (s *liveSession) Poll(ctx context.Context) ([]RemoteMessage, error) {

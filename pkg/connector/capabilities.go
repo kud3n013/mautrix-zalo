@@ -76,8 +76,15 @@ var groupCaps = func() *event.RoomFeatures {
 }()
 
 func (c *ZaloClient) GetCapabilities(ctx context.Context, portal *bridgev2.Portal) *event.RoomFeatures {
+	caps := roomCaps
 	if portal != nil && portal.Portal != nil && zalolib.IsGroupConversationID(string(portal.ID)) {
-		return groupCaps
+		caps = groupCaps
 	}
-	return roomCaps
+	if c.sendsReadReceipts() {
+		own := *caps
+		own.ID += "+receipts"
+		own.ReadReceipts = true
+		caps = &own
+	}
+	return caps
 }

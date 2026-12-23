@@ -192,7 +192,7 @@ func TestHandleMatrixMessage(t *testing.T) {
 	if _, err := bare.FetchMessages(context.Background(), bridgev2.FetchMessagesParams{Portal: portal}); !errors.Is(err, ErrNotImplemented) {
 		t.Fatalf("FetchMessages error = %v", err)
 	}
-	if err := bare.HandleMatrixReadReceipt(context.Background(), &bridgev2.MatrixReadReceipt{Portal: portal}); !errors.Is(err, ErrNotImplemented) {
+	if err := bare.HandleMatrixReadReceipt(context.Background(), &bridgev2.MatrixReadReceipt{Portal: portal}); err != nil {
 		t.Fatalf("read receipt error = %v", err)
 	}
 }
@@ -290,7 +290,7 @@ func TestLoadUserLoginAndConfig(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(ExampleConfig), &doc); err != nil {
 		t.Fatal(err)
 	}
-	if len(doc) != 4 || doc["displayname_template"] == nil || doc["poll_interval_seconds"] == nil || doc["phone_sync_on_login"] != true || doc["call_start_notices"] != true {
+	if len(doc) != 5 || doc["displayname_template"] == nil || doc["poll_interval_seconds"] == nil || doc["phone_sync_on_login"] != true || doc["call_start_notices"] != true || doc["send_read_receipts"] != false {
 		t.Fatalf("example keys = %#v", doc)
 	}
 	for _, banned := range []string{"homeserver:", "appservice:", "encryption:", "logging:"} {
@@ -420,5 +420,4 @@ func (f *fakeSession) SendText(_ context.Context, chatID, text string) (RemoteMe
 func (f *fakeSession) ListMessages(context.Context, string, int) ([]RemoteMessage, error) {
 	return nil, ErrNotImplemented
 }
-func (f *fakeSession) MarkRead(context.Context, string, string) error { return ErrNotImplemented }
-func (f *fakeSession) Logout(context.Context) error                   { return ErrNotImplemented }
+func (f *fakeSession) Logout(context.Context) error { return ErrNotImplemented }

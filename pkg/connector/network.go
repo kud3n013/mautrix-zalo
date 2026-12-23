@@ -111,7 +111,6 @@ type Session interface {
 	// must return an error instead of a partial page, because the bridge reports
 	// the slice it receives as the whole available history.
 	ListMessages(ctx context.Context, chatID string, limit int) ([]RemoteMessage, error)
-	MarkRead(ctx context.Context, chatID, messageID string) error
 	Logout(ctx context.Context) error
 }
 
@@ -147,10 +146,6 @@ func (UnimplementedSession) SendText(context.Context, string, string) (RemoteMes
 
 func (UnimplementedSession) ListMessages(context.Context, string, int) ([]RemoteMessage, error) {
 	return nil, ErrNotImplemented
-}
-
-func (UnimplementedSession) MarkRead(context.Context, string, string) error {
-	return ErrNotImplemented
 }
 
 func (UnimplementedSession) Logout(context.Context) error {

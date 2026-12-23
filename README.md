@@ -39,11 +39,13 @@ You run the bridge yourself, on your own computer or server. It signs in to Zalo
 | Polls in groups ¹ | Partly checked | Partly checked |
 | Group members ¹ | Partly checked | No |
 | Call alerts ¹ | Partly checked | No. You answer in the Zalo app |
-| Read receipts | Best effort | No |
+| Read receipts | Best effort | Not checked yet. Off by default ² |
 | Message history from your phone | Yes | No |
 | Typing | No | No |
 
 ¹ Needs the realtime connection (`ZALO_CHAT_STREAM=1`, see [step 5](#5-start-the-bridge)). Without it, group members are still updated, but only every 15 minutes.
+
+² Other people can see it. Turn it on with [`network.send_read_receipts`](docs/configuration.md#options-you-can-change).
 
 Incoming photos, files and voice notes in groups are not confirmed yet.
 

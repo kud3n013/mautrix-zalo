@@ -17,3 +17,8 @@ phone_sync_on_login: true
 # notifies you. The call itself can only be answered in the Zalo app. Turn this
 # off if your phone already rings and you do not want a second notification.
 call_start_notices: true
+
+# Tell Zalo when you read messages in Beeper. Other people can then see that
+# you read their messages, so this is off by default. It covers only messages
+# that arrive while it is on.
+send_read_receipts: false

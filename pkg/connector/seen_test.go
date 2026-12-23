@@ -293,11 +293,22 @@ func TestSeenNumberedChoice(t *testing.T) {
 	b.expect(seenBotRoom, "1", "Unknown command")
 	b.nameChat("2002", "Thử")
 	b.expect(seenBotRoom, "seen off thu", "1. Thử, Zalo ID ending in 2002\n2. Thử, Zalo ID ending in 2003\n")
+	b.expect(seenBotRoom, "cancel", "cancelled")
+	// A short name is a part of many others, and there is no more of it to type.
 	for i := range maxSeenMatches {
-		b.nameChat(fmt.Sprint(3000+i), "Thử")
+		b.nameChat(fmt.Sprint(3000+i), fmt.Sprintf("Bánh %02d", i))
 	}
-	b.expect(seenBotRoom, "seen off thu", "23 chats", "Type more of the name")
-	b.expect(seenBotRoom, "1", "Unknown command")
+	b.nameChat("2002", "Văn An")
+	b.nameChat("2003", "An")
+	list := b.expect(seenBotRoom, "seen off an", "22 chats match", "1. An\n2. Văn An\n3. Bánh 00\n", "\n20. Bánh 17\n", "Answer with the number")
+	if strings.Contains(list, "21.") {
+		t.Fatalf("list %q", list)
+	}
+	b.expect(seenBotRoom, "21", "from 1 to 20")
+	b.expect(seenBotRoom, "1", "Seen is off for An.")
+	if b.chosen("2003") != seenOff || b.chosen("2002") != seenGeneral {
+		t.Fatal("the number chose the wrong chat")
+	}
 }
 
 type fakeSignIn struct{ answers []string }

@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
@@ -111,20 +112,25 @@ func runSeenCommand(ce *commands.Event) {
 		plainReply(ce, "No Zalo chat in Beeper has that name. Try a shorter part of it.")
 	case len(targets) == 1:
 		applySeen(ce, targets[0], choice)
-	case len(targets) > maxSeenMatches:
-		plainReply(ce, "%d chats have that in their name. Type more of the name.", len(targets))
 	default:
 		var list strings.Builder
+		heading := "Several chats match:"
+		if len(targets) > maxSeenMatches {
+			// A short name such as "An" is a part of many others, and there is
+			// no more of it to type. The best matches come first.
+			heading = fmt.Sprintf("%d chats match. These are the closest %d:", len(targets), maxSeenMatches)
+			targets = targets[:maxSeenMatches]
+		}
 		for i, name := range seenLabels(targets) {
 			fmt.Fprintf(&list, "%d. %s\n", i+1, name)
 		}
 		if taken {
-			plainReply(ce, "Several chats match:\n%s\nType more of the name. Numbers don't work now, because another command, such as a sign-in, is waiting for your answer.", list.String())
+			plainReply(ce, "%s\n%s\nType more of the name. Numbers don't work now, because another command, such as a sign-in, is waiting for your answer.", heading, list.String())
 			return
 		}
 		next := &seenPick{choice, targets}
 		commands.StoreCommandState(ce.User, &commands.CommandState{Next: next, Action: "Choosing a chat", Meta: next})
-		plainReply(ce, "Several chats match:\n%s\nAnswer with the number, or with cancel.", list.String())
+		plainReply(ce, "%s\n%s\nAnswer with the number, or with cancel.", heading, list.String())
 	}
 }
 
@@ -226,18 +232,28 @@ func findSeenTargets(ce *commands.Event, query string) (found []seenTarget, err 
 			}
 		}
 	}
-	// The full name comes first.
 	slices.SortFunc(found, func(a, b seenTarget) int {
 		x, y := foldChatName(a.name), foldChatName(b.name)
-		if (x == query) != (y == query) {
-			if x == query {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Or(cmp.Compare(x, y), cmp.Compare(a.chat, b.chat))
+		return cmp.Or(cmp.Compare(seenMatchRank(x, query), seenMatchRank(y, query)), cmp.Compare(x, y), cmp.Compare(a.chat, b.chat))
 	})
 	return found, nil
+}
+
+// seenMatchRank puts the full name first, then names that have the query as
+// whole words, then those that only contain its letters.
+func seenMatchRank(name, query string) int {
+	switch {
+	case name == query:
+		return 0
+	case strings.Contains(chatNameWords(name), chatNameWords(query)):
+		return 1
+	}
+	return 2
+}
+
+// chatNameWords leaves out punctuation and emoji, so "*Lan*" has the word "lan".
+func chatNameWords(name string) string {
+	return " " + strings.Join(strings.FieldsFunc(name, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }), " ") + " "
 }
 
 // seenLabels marks groups, and tells chats with the same name apart.

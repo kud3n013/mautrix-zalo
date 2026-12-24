@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"mime"
 	"net"
 	"net/url"
@@ -218,15 +219,17 @@ func (c *ZaloClient) fetchOlder(ctx context.Context, store *historyStore, loginI
 	}
 	beforeTS, beforeID, ok := parseHistoryCursor(string(params.Cursor))
 	if !ok {
-		if params.AnchorMessage == nil {
-			// No bridged messages yet: forward backfill seeds the room first.
-			return &bridgev2.FetchMessagesResponse{Forward: false}, nil
+		beforeTS, beforeID = math.MaxInt64, ""
+		if params.AnchorMessage != nil {
+			beforeTS = params.AnchorMessage.Timestamp.UnixMilli()
+			if _, id, err := ParseMessageID(params.AnchorMessage.ID); err == nil {
+				beforeID = id
+			}
 		}
-		beforeTS = params.AnchorMessage.Timestamp.UnixMilli()
-		beforeID = ""
-		if _, id, err := ParseMessageID(params.AnchorMessage.ID); err == nil {
-			beforeID = id
-		}
+		// Without an anchor the queue got to an empty room before the forward
+		// backfill. An empty answer would close the task for good, and the
+		// forward backfill cannot reopen it, so start from the newest message.
+		// The forward backfill then drops what this page already sent.
 	}
 	rows, more, err := store.Older(ctx, loginID, chatID, beforeTS, beforeID, limit)
 	if err != nil {
@@ -264,6 +267,8 @@ func (c *ZaloClient) fetchOlder(ctx context.Context, store *historyStore, loginI
 	}
 	slices.Reverse(converted)
 	resp := &bridgev2.FetchMessagesResponse{Messages: converted, HasMore: more, Forward: false, AggressiveDeduplication: true}
+	// Like the first forward page, history in an empty room is not unread.
+	resp.MarkRead = params.AnchorMessage == nil && params.Cursor == ""
 	if len(rows) > 0 {
 		resp.Cursor = networkid.PaginationCursor(historyCursor(rows[0].Timestamp, rows[0].MsgID))
 	}

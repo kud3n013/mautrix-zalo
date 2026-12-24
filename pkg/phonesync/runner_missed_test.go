@@ -5,6 +5,7 @@ package phonesync
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -51,7 +52,7 @@ func runWithQuietPhone(t *testing.T, quiet func(n int, first bool) string) (*Res
 		}
 	}
 	runner := NewRunner(&fakeAPI{blobs: blobs}, zerolog.Nop())
-	requests := 0
+	var requests atomic.Int64 // each request is answered on its own goroutine
 	var conn *fakeConn
 	conn = newFakeConn(func(cmd uint16, body map[string]any) {
 		if cmd == CmdSyncAckDelete {
@@ -74,13 +75,13 @@ func runWithQuietPhone(t *testing.T, quiet func(n int, first bool) string) (*Res
 			conn.push(t, CmdCtrlPush, controlFrame(batch(2, 0, false, "meta"), batch(1, 1, true, "conv")))
 			return
 		}
-		requests++
+		n := int(requests.Add(1))
 		first := req["queries"].([]any)[0].(map[string]any)["partition"] == "oneone/1000"
 		name := "second"
 		if first {
 			name = "first"
 		}
-		switch quiet(requests, first) {
+		switch quiet(n, first) {
 		case "":
 			conn.push(t, CmdCtrlPush, controlFrame(batch(2, 0, false, "meta"), batch(1, 1, false, name+"a"), batch(1, 2, true, name+"b")))
 		case "part":
@@ -104,7 +105,7 @@ func runWithQuietPhone(t *testing.T, quiet func(n int, first bool) string) (*Res
 	cancel()
 	conn.Close()
 	<-stopped
-	return res, got, requests, err
+	return res, got, int(requests.Load()), err
 }
 
 func TestQuietPhoneIsAskedAgain(t *testing.T) {

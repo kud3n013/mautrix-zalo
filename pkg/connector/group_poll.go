@@ -273,7 +273,7 @@ func (c *ZaloClient) bridgedPart(ctx context.Context, chat, remoteID string) (*d
 // dispatchPoll handles one stored poll event. It reports false if the event
 // should be shown as a text line. Returning true without completing the event
 // lets the inbox bring it back later.
-func (c *ZaloClient) dispatchPoll(ctx context.Context, m zalolib.LiveMessage) (bool, error) {
+func (c *ZaloClient) dispatchPoll(ctx context.Context, m zalolib.LiveMessage, turn inboxTurn) (bool, error) {
 	s, login, chat, poll := c.connector.delivery, string(c.login.ID), m.ConversationID, m.Poll
 	// This may be the echo of a poll that is being created in Beeper right now.
 	// Look before reading the table, where the finished poll will be. Don't
@@ -357,12 +357,12 @@ func (c *ZaloClient) dispatchPoll(ctx context.Context, m zalolib.LiveMessage) (b
 			return true, s.complete(ctx, login, m)
 		}
 	}
-	return true, c.showPoll(ctx, m, detail)
+	return true, c.showPoll(ctx, m, detail, turn)
 }
 
 // showPoll queues the native poll for the event m. An older poll appears when
 // something happens to it, from its creator: the event may be a vote.
-func (c *ZaloClient) showPoll(ctx context.Context, m zalolib.LiveMessage, detail zalolib.PollDetail) error {
+func (c *ZaloClient) showPoll(ctx context.Context, m zalolib.LiveMessage, detail zalolib.PollDetail, turn inboxTurn) error {
 	s, login := c.connector.delivery, string(c.login.ID)
 	key, err := c.portalKey(m.ConversationID)
 	if err != nil {
@@ -384,18 +384,21 @@ func (c *ZaloClient) showPoll(ctx context.Context, m zalolib.LiveMessage, detail
 		return err
 	}
 	sentAt := liveTime(m.TimestampMillis)
-	evt := &simplevent.PreConvertedMessage{
+	convert, posted := inTurn(c, m, turn, remoteSend{id, sender, sentAt}, func(_ context.Context, _ *bridgev2.Portal, _ bridgev2.MatrixAPI, part *bridgev2.ConvertedMessagePart) (*bridgev2.ConvertedMessage, error) {
+		return &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}}, nil
+	})
+	evt := &simplevent.Message[*bridgev2.ConvertedMessagePart]{
 		EventMeta: simplevent.EventMeta{
 			Type: bridgev2.RemoteEventMessage, PortalKey: key, CreatePortal: true, Sender: sender,
 			Timestamp: sentAt, StreamOrder: sentAt.UnixMilli(), LogContext: pollLog(row, m.Poll.Action),
-			PostHandleFunc: func(ctx context.Context, _ *bridgev2.Portal) {
-				if part, err := c.bridgedPoll(ctx, row); err == nil && part != nil {
-					_ = s.complete(ctx, login, m)
-				}
-			},
+			PostHandleFunc: posted,
 		},
-		ID:   id,
-		Data: &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{pollPart(start, m.ID())}},
+		ID:                 id,
+		Data:               pollPart(start, m.ID()),
+		ConvertMessageFunc: convert,
+	}
+	if err = s.hold(ctx, login, m); err != nil {
+		return err
 	}
 	if r := c.login.QueueRemoteEvent(evt); !r.Success || r.Ignored {
 		return errors.New("poll rejected")

@@ -12,7 +12,6 @@ import (
 
 	"go.mau.fi/mautrix-zalo/pkg/zalolib"
 	"go.mau.fi/util/dbutil"
-	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/simplevent"
 )
 
@@ -43,6 +42,16 @@ func newDeliveryStore(ctx context.Context, db *dbutil.Database) (*deliveryStore,
 				return nil, fmt.Errorf("add outbox %s: %w", column, err)
 			}
 		}
+	}
+	if exists, err := db.ColumnExists(ctx, "zalo_inbox", "hold"); err != nil {
+		return nil, fmt.Errorf("inspect inbox: %w", err)
+	} else if !exists {
+		if _, err = db.Exec(ctx, "ALTER TABLE zalo_inbox ADD COLUMN hold BIGINT NOT NULL DEFAULT 0"); err != nil {
+			return nil, fmt.Errorf("add inbox hold: %w", err)
+		}
+	}
+	if _, err := db.Exec(ctx, "CREATE INDEX IF NOT EXISTS zalo_held ON zalo_inbox(login_id,chat,ts) WHERE hold>0"); err != nil {
+		return nil, fmt.Errorf("index inbox: %w", err)
 	}
 	var highest int64
 	if err := db.QueryRow(ctx, "SELECT COALESCE(MAX(client_id),0) FROM zalo_outbox").Scan(&highest); err != nil {
@@ -138,8 +147,9 @@ func (s *deliveryStore) save(ctx context.Context, login string, msgs []zalolib.L
 
 const inboxPageSize = 256
 
+// due skips everything behind a message that holds its chat.
 func (s *deliveryStore) due(ctx context.Context, login string, now int64) ([]zalolib.LiveMessage, error) {
-	rows, err := s.db.Query(ctx, "SELECT payload FROM zalo_inbox WHERE login_id=$1 AND payload<>'' AND retry<=$2 ORDER BY ts, length(mid), mid LIMIT $3", login, now, inboxPageSize)
+	rows, err := s.db.Query(ctx, "SELECT payload FROM zalo_inbox AS i WHERE login_id=$1 AND payload<>'' AND retry<=$2 AND NOT "+earlierHold+" ORDER BY ts, length(mid), mid LIMIT $3", login, now, inboxPageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +170,7 @@ func (s *deliveryStore) due(ctx context.Context, login string, now int64) ([]zal
 }
 
 func (s *deliveryStore) complete(ctx context.Context, login string, m zalolib.LiveMessage) error {
-	_, err := s.db.Exec(ctx, "UPDATE zalo_inbox SET payload='' WHERE login_id=$1 AND chat=$2 AND mid=$3", login, m.ConversationID, m.ID())
+	_, err := s.db.Exec(ctx, "UPDATE zalo_inbox SET payload='',hold=0 WHERE login_id=$1 AND chat=$2 AND mid=$3", login, m.ConversationID, m.ID())
 	return err
 }
 
@@ -250,14 +260,21 @@ func (c *ZaloClient) drainInbox(ctx context.Context, gate *recoveryGate) error {
 		if m.Kind.IsMedia() || m.Kind == zalolib.LiveKindSticker {
 			lease = now + 300
 		}
-		res, err := s.db.Exec(ctx, "UPDATE zalo_inbox SET retry=$4 WHERE login_id=$1 AND chat=$2 AND mid=$3 AND retry<=$5 AND payload<>''", login, m.ConversationID, m.ID(), lease, now)
+		query := "UPDATE zalo_inbox AS i SET retry=$4 WHERE login_id=$1 AND chat=$2 AND mid=$3 AND retry<=$5 AND payload<>''"
+		if m.Kind == zalolib.LiveKindReaction || m.Kind == zalolib.LiveKindRecall || m.Poll != nil {
+			// These look for a message on Matrix. A page can hold both, so wait
+			// until the messages queued just now have been handled. Messages
+			// are queued together, and check their turn when they are reached.
+			query += " AND NOT " + earlierHold
+		}
+		res, err := s.db.Exec(ctx, query, login, m.ConversationID, m.ID(), lease, now)
 		if err != nil {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			continue
 		}
-		if err = c.dispatchLive(ctx, m); err != nil {
+		if err = c.dispatchLive(ctx, m, inboxTurn{lease, gate.signal}); err != nil {
 			c.login.Log.Warn().Str("wire_type", m.WireType).Msg("Zalo delivery deferred")
 		}
 	}
@@ -269,7 +286,7 @@ func (c *ZaloClient) drainInbox(ctx context.Context, gate *recoveryGate) error {
 	return nil
 }
 
-func (c *ZaloClient) dispatchLive(ctx context.Context, m zalolib.LiveMessage) error {
+func (c *ZaloClient) dispatchLive(ctx context.Context, m zalolib.LiveMessage, turn inboxTurn) error {
 	s := c.connector.delivery
 	login := string(c.login.ID)
 	if m.Kind == zalolib.LiveKindReaction {
@@ -282,7 +299,7 @@ func (c *ZaloClient) dispatchLive(ctx context.Context, m zalolib.LiveMessage) er
 		return c.dispatchRecall(ctx, m)
 	}
 	if m.Poll != nil {
-		if handled, err := c.dispatchPoll(ctx, m); handled || err != nil {
+		if handled, err := c.dispatchPoll(ctx, m, turn); handled || err != nil {
 			return err
 		}
 	}
@@ -290,41 +307,38 @@ func (c *ZaloClient) dispatchLive(ctx context.Context, m zalolib.LiveMessage) er
 	if err != nil {
 		return err
 	}
-	key := evt.GetPortalKey()
-	mid, err := MakeMessageID(key.ID, m.ID())
-	if err != nil {
+	done := func() error {
+		err := s.complete(ctx, login, m)
+		if err == nil {
+			turn.wake() // The chat may have been waiting for this message.
+		}
 		return err
 	}
 	if m.FromSelf && m.CliMsgID != "" {
 		if matched, err := c.reconcileEcho(ctx, m); err != nil {
 			return err
 		} else if matched {
-			return s.complete(ctx, login, m)
+			return done()
 		}
 	}
-	mapped := func(ctx context.Context) (bool, error) {
-		part, err := c.login.Bridge.DB.Message.GetFirstPartByID(ctx, key.Receiver, mid)
-		return part != nil && part.MXID != "" && !part.HasFakeMXID() && part.Room == key, err
-	}
-	if done, err := mapped(ctx); err != nil {
+	if part, err := c.bridgedPart(ctx, m.ConversationID, m.ID()); err != nil {
 		return err
-	} else if done {
-		return s.complete(ctx, login, m)
+	} else if part != nil {
+		return done()
 	}
 	if state, err := recalled(ctx, s.db, login, liveIdentity(m)); err != nil {
 		return err
 	} else if state.found {
-		return s.complete(ctx, login, m)
+		return done()
 	}
 	msg := evt.(*simplevent.Message[*zalolib.LiveMessage])
+	convert := msg.ConvertMessageFunc
 	if m.Kind.IsMedia() || m.Kind == zalolib.LiveKindSticker {
-		msg.ConvertMessageFunc = c.convertQueuedMessage
+		convert = c.convertQueuedMessage
 	}
-	msg.PostHandleFunc = func(ctx context.Context, _ *bridgev2.Portal) {
-		// QueueRemoteEvent can succeed before Matrix has accepted the event.
-		if ok, err := mapped(ctx); err == nil && ok {
-			_ = s.complete(ctx, login, m)
-		}
+	msg.ConvertMessageFunc, msg.PostHandleFunc = inTurn(c, m, turn, remoteSend{msg.ID, msg.Sender, msg.Timestamp}, convert)
+	if err = s.hold(ctx, login, m); err != nil {
+		return err
 	}
 	if r := c.login.QueueRemoteEvent(evt); !r.Success || r.Ignored {
 		return errors.New("message rejected")
@@ -333,6 +347,9 @@ func (c *ZaloClient) dispatchLive(ctx context.Context, m zalolib.LiveMessage) er
 }
 
 func (c *ZaloClient) runDelivery(ctx context.Context, wake <-chan struct{}, gate *recoveryGate) {
+	if err := c.connector.delivery.releaseLeases(ctx, c.loginID()); err != nil && ctx.Err() == nil {
+		c.login.Log.Err(err).Msg("Failed to release interrupted Zalo messages")
+	}
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {

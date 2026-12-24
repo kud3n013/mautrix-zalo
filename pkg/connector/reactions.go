@@ -283,6 +283,12 @@ func (c *ZaloClient) dispatchReaction(ctx context.Context, m zalolib.LiveMessage
 			if time.Since(unixMillis(m.TimestampMillis)) < reactionTargetWait {
 				return errReactionTargetPending
 			}
+			// The inbox may have been holding the message for longer than that.
+			if waiting, err := c.reactionTargetWaiting(ctx, key, target); err != nil {
+				return err
+			} else if waiting {
+				return errReactionTargetPending
+			}
 			continue
 		}
 		evt, err := c.reactionEvent(m, id)
@@ -299,32 +305,51 @@ func (c *ZaloClient) dispatchReaction(ctx context.Context, m zalolib.LiveMessage
 	return nil
 }
 
-// bridgedReactionTarget returns the bridged message a reaction points at, or
-// an empty id. A message may be stored under an earlier provisional identity.
-func (c *ZaloClient) bridgedReactionTarget(ctx context.Context, key networkid.PortalKey, target zalolib.ReactionTarget) (networkid.MessageID, error) {
+// reactionCandidates lists the ids that the message a reaction points at can
+// have. A message may be stored under an earlier provisional identity.
+func (c *ZaloClient) reactionCandidates(ctx context.Context, key networkid.PortalKey, target zalolib.ReactionTarget) ([]string, error) {
 	candidates := []string{target.MsgID}
 	rows, err := c.connector.delivery.db.Query(ctx, `SELECT canonical FROM zalo_message_alias
  WHERE login_id=$1 AND chat=$2 AND (($3<>'' AND server_id=$3) OR ($3='' AND client_id=$4))`, string(c.login.ID), string(key.ID), target.MsgID, target.CliMsgID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer rows.Close()
 	aliases := 0
 	for rows.Next() {
 		var canonical string
 		if err = rows.Scan(&canonical); err != nil {
-			return "", err
+			return nil, err
 		}
 		candidates = append(candidates, canonical)
 		aliases++
 	}
 	if err = rows.Err(); err != nil {
-		return "", err
+		return nil, err
 	}
-	_ = rows.Close()
 	// Client ids are per device. Two senders can share one, so don't guess.
 	if target.MsgID == "" && aliases != 1 {
-		return "", nil
+		return nil, nil
+	}
+	return candidates, nil
+}
+
+func (c *ZaloClient) reactionTargetWaiting(ctx context.Context, key networkid.PortalKey, target zalolib.ReactionTarget) (bool, error) {
+	candidates, err := c.reactionCandidates(ctx, key, target)
+	for _, candidate := range candidates {
+		if waiting, err := c.connector.delivery.waitingInInbox(ctx, c.loginID(), string(key.ID), candidate); err != nil || waiting {
+			return waiting, err
+		}
+	}
+	return false, err
+}
+
+// bridgedReactionTarget returns the bridged message a reaction points at, or
+// an empty id.
+func (c *ZaloClient) bridgedReactionTarget(ctx context.Context, key networkid.PortalKey, target zalolib.ReactionTarget) (networkid.MessageID, error) {
+	candidates, err := c.reactionCandidates(ctx, key, target)
+	if err != nil {
+		return "", err
 	}
 	for _, candidate := range candidates {
 		id, err := MakeMessageID(key.ID, candidate)

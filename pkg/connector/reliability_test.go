@@ -128,8 +128,7 @@ func knownGap(t *testing.T, found bool, gap string) {
 	}
 }
 
-// Only one of several messages fails. It is retried after its lease of 30
-// seconds, and the messages behind it don't wait for it.
+// Only one of several messages fails. The messages behind it wait for its retry.
 func TestOrderAfterOneFailedBeeperSend(t *testing.T) {
 	b := newCaptionBridge(t)
 	m := b.flaky()
@@ -151,7 +150,6 @@ func TestOrderAfterOneFailedBeeperSend(t *testing.T) {
 	b.receive(page...)
 	b.drain()
 	got := m.bodies()
-	knownGap(t, slices.Equal(got, []string{"0", "2", "3", "1"}), "a message that fails once reaches Beeper after the later ones")
 	if !slices.Equal(got, []string{"0", "1", "2", "3"}) {
 		t.Fatalf("got %q", got)
 	}

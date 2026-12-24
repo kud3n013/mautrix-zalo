@@ -341,12 +341,12 @@ func (c *ZaloClient) historyBackfillMessage(ctx context.Context, portal *bridgev
 		up = c.login.Bridge.Bot
 	}
 	// A phone import can overlap live recovery. Leave delivery to the inbox
-	// so a history placeholder cannot consume a pending attachment's ID.
+	// so a history placeholder cannot consume a pending attachment's ID, and
+	// a message behind a failed one does not appear before it. Beeper may also
+	// have the message already, from a send whose answer was lost.
 	kind := zalolib.LiveKind(row.Kind)
-	if (kind.IsMedia() || kind == zalolib.LiveKindSticker) && c.connector != nil && c.connector.delivery != nil {
-		var pending bool
-		err := c.connector.delivery.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM zalo_inbox WHERE login_id=$1 AND chat=$2 AND mid=$3 AND payload<>'')", c.loginID(), row.ChatID, row.MsgID).Scan(&pending)
-		if err != nil || pending {
+	if c.connector != nil && c.connector.delivery != nil {
+		if waiting, err := c.connector.delivery.waitingInInbox(ctx, c.loginID(), row.ChatID, row.MsgID); err != nil || waiting {
 			return nil, err
 		}
 	}

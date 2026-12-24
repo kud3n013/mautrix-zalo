@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -76,6 +77,8 @@ func (q *queuedTransfer) UploadMedia(ctx context.Context, room id.RoomID, data [
 	return uri, file, err
 }
 
+var errMediaDeferred = errors.New("zalo: attachment transfer deferred")
+
 func (s *deliveryStore) convertQueuedMedia(ctx context.Context, login string, up mediaUploader, room id.RoomID, m zalolib.LiveMessage, fetch mediaFetcher) (*bridgev2.ConvertedMessage, error) {
 	q := queuedTransfer{up: up, fetch: fetch}
 	part := convertLivePart(ctx, &q, room, m, q.download)
@@ -87,14 +90,15 @@ func (s *deliveryStore) convertQueuedMedia(ctx context.Context, login string, up
 	if err := s.deferMedia(ctx, login, m, time.Now().Unix()); err != nil && ctx.Err() == nil {
 		zerolog.Ctx(ctx).Warn().Msg("Failed to extend Zalo media retry delay")
 	}
-	return nil, bridgev2.ErrIgnoringRemoteEvent
+	return nil, fmt.Errorf("%w: %w: %w", errMediaDeferred, bridgev2.ErrIgnoringRemoteEvent, q.pending)
 }
 
 // Keep the attempt count in the pending payload. Old rows start at zero,
 // and clearing a mapped message also removes its retry state.
 func (s *deliveryStore) deferMedia(ctx context.Context, login string, m zalolib.LiveMessage, now int64) error {
 	var raw string
-	err := s.db.QueryRow(ctx, "SELECT payload FROM zalo_inbox WHERE login_id=$1 AND chat=$2 AND mid=$3", login, m.ConversationID, m.ID()).Scan(&raw)
+	var hold int64
+	err := s.db.QueryRow(ctx, "SELECT payload,hold FROM zalo_inbox WHERE login_id=$1 AND chat=$2 AND mid=$3", login, m.ConversationID, m.ID()).Scan(&raw, &hold)
 	if err != nil || raw == "" {
 		return err
 	}
@@ -106,6 +110,9 @@ func (s *deliveryStore) deferMedia(ctx context.Context, login string, m zalolib.
 		return err
 	}
 	delay := min(300, 15<<min(5, max(0, item.MediaAttempts)))
+	if hold > 0 {
+		delay = min(60, delay) // The rest of the chat is waiting.
+	}
 	item.MediaAttempts++
 	data, err := json.Marshal(item)
 	if err != nil {

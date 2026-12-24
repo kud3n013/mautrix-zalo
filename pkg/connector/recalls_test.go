@@ -213,8 +213,18 @@ func (b *recallBridge) receive(msgs ...zalolib.LiveMessage) {
 func (b *recallBridge) drain() {
 	b.t.Helper()
 	b.exec("UPDATE zalo_inbox SET retry=0")
-	if err := b.drainInbox(b.t.Context(), &recoveryGate{wake: make(chan struct{}, 1)}); err != nil {
-		b.t.Fatal(err)
+	b.drainDue()
+}
+
+// drainDue runs the worker until nothing wakes it any more.
+func (b *recallBridge) drainDue() {
+	b.t.Helper()
+	wake := make(chan struct{}, 1)
+	for wake <- struct{}{}; len(wake) > 0; {
+		<-wake
+		if err := b.drainInbox(b.t.Context(), &recoveryGate{wake: wake}); err != nil {
+			b.t.Fatal(err)
+		}
 	}
 }
 

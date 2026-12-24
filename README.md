@@ -364,7 +364,7 @@ Group calls are announced only in groups that are already in Beeper. To turn the
 
 The bridge adds everyone in a group in the background, about 80 people a minute. A group of 1,000 takes more than 10 minutes. After that, it follows people who join and leave. A change that the bridge was not told about is found within about 15 minutes.
 
-Beeper shows a line when one person joins. Larger additions and all departures are silent. Messages from someone who left keep their name and picture.
+Beeper shows a line when one person joins, leaves or is removed. It stays silent about several people at once, and when Zalo marks the change as not shown to the group. Messages from someone who left keep their name and picture.
 
 Leaders of a Zalo community can hide the member list. Beeper then shows only the leaders and the people who write. The bridge removes nobody because of a list that is empty, incomplete or hidden. People whose name Zalo does not give are left out until they write.
 

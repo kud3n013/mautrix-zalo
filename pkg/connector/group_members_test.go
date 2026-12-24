@@ -4,6 +4,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -174,13 +175,14 @@ func TestGoneMembers(t *testing.T) {
 		{"hidden", GroupRoster{IDs: []string{"7", "9999"}, Total: 2, Hidden: true}, nil, ""},
 		{"without this account", GroupRoster{IDs: []string{"7", "6"}, Total: 2}, nil, ""},
 		{"signalled", GroupRoster{}, map[string]memberChange{"8": {}, "10": {}, "404": {}}, "8"},
+		{"shown", GroupRoster{IDs: []string{"9999"}, Total: 1}, map[string]memberChange{"8": {shown: true}}, "7 8 9"},
 		{"signalled after the list", GroupRoster{IDs: []string{"7", "8", "9999"}, Total: 3}, map[string]memberChange{"8": {}, "9": {joined: true}}, "8"},
 		{"this account signalled", GroupRoster{}, map[string]memberChange{"9999": {}, "0": {}}, ""},
 	} {
 		var got []string
 		for _, member := range c.goneMembers(tc.roster, tc.changes, current) {
 			got = append(got, string(member.Sender))
-			if member.Membership != event.MembershipLeave || member.MemberEventExtra["com.beeper.exclude_from_timeline"] != true {
+			if member.Membership != event.MembershipLeave || (member.MemberEventExtra["com.beeper.exclude_from_timeline"] == true) == tc.changes[string(member.Sender)].shown {
 				t.Errorf("%+v", member)
 			}
 		}
@@ -254,7 +256,11 @@ func (i *memberIntent) SendState(_ context.Context, _ id.RoomID, kind event.Type
 		}
 		i.matrix.members[id.UserID(key)] = &member
 		if content.Raw["com.beeper.exclude_from_timeline"] != true {
-			i.matrix.shown = append(i.matrix.shown, key+" "+string(member.Membership))
+			line := key + " " + string(member.Membership)
+			if member.Membership == event.MembershipLeave {
+				line += " by " + string(i.user)
+			}
+			i.matrix.shown = append(i.matrix.shown, line)
 		}
 		if member.Membership == event.MembershipJoin && i.matrix.onJoin != nil {
 			i.matrix.onJoin(id.UserID(key))
@@ -421,8 +427,26 @@ func TestMembersLeaveAndRejoin(t *testing.T) {
 	want("two removed", "")
 	signal("join", time.Now(), "7000", "7003")
 	want("two added", "7000 7003")
-	// Only the person who came alone is announced, and no departure is.
-	if !slices.Equal(matrix.shown, []string{"@zalo_7001:test invite", "@zalo_7001:test join"}) {
+	// Only a person who came or went alone is announced.
+	if !slices.Equal(matrix.shown, []string{"@zalo_7001:test leave by @zalo_7001:test", "@zalo_7001:test invite", "@zalo_7001:test join"}) {
+		t.Fatal(matrix.shown)
+	}
+	matrix.shown = nil
+	signal("remove_member", time.Now(), "7003")
+	want("removed by somebody", "7000")
+	if !slices.Equal(matrix.shown, []string{"@zalo_7003:test leave by @bot:test"}) {
+		t.Fatal(matrix.shown)
+	}
+	// The same as Zalo's web client, which keeps these quiet.
+	matrix.shown = nil
+	for _, act := range []string{"join", "leave", "join"} {
+		ctrl := groupControl(act, time.Now(), "7003").(map[string]any)
+		ctrl["content"].(map[string]any)["data"].(map[string]any)["hideGroupInfo"] = json.Number("1")
+		c.groupMemberSignals(601, []any{ctrl}, time.Now())
+		c.syncAll(t.Context())
+	}
+	want("silent changes", "7000 7003")
+	if len(matrix.shown) != 0 {
 		t.Fatal(matrix.shown)
 	}
 	signal("leave", time.Now(), "9999", "7000")

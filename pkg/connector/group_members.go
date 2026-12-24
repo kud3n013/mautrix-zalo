@@ -58,9 +58,11 @@ func (j memberJob) signalled() bool { return len(j.roster.IDs) == 0 }
 // memberChange is one person who joined or left according to a signal.
 type memberChange struct {
 	joined bool
-	// shown is set if the chat should say that this person joined.
+	// shown is set if the chat should say that this person joined or left.
 	shown bool
-	at    time.Time // According to Zalo.
+	// removed is set if somebody else took them out.
+	removed bool
+	at      time.Time // According to Zalo.
 }
 
 type memberSync struct {
@@ -256,7 +258,7 @@ func (c *ZaloClient) groupMemberSignals(cmd uint16, controls []any, now time.Tim
 			sent = now
 		}
 		log := c.login.Log.Debug().Uint16("cmd", cmd).Str("act", sig.Act).Str("chat_id", sig.ChatID).
-			Int("members", len(sig.Members)).Bool("self", self).Bool("applied", apply).
+			Int("members", len(sig.Members)).Bool("self", self).Bool("applied", apply).Bool("hidden", sig.Hidden).
 			Strs("data_keys", shapeKeys(wireObject(wireObject(ctrl["content"])["data"])))
 		if !sent.IsZero() {
 			log.Dur("age", now.Sub(sent))
@@ -269,7 +271,9 @@ func (c *ZaloClient) groupMemberSignals(cmd uint16, controls []any, now time.Tim
 		}
 		for _, member := range sig.Members {
 			c.rememberName(member.UID, member.Name)
-			c.members.change(sig.ChatID, member.UID, memberChange{joined: sig.Joined, shown: sig.Joined && len(sig.Members) == 1, at: sent})
+			c.members.change(sig.ChatID, member.UID, memberChange{
+				joined: sig.Joined, shown: !sig.Hidden && len(sig.Members) == 1, removed: sig.Act == "remove_member", at: sent,
+			})
 		}
 		c.members.add(memberJob{chat: sig.ChatID})
 	}
@@ -394,8 +398,23 @@ func (c *ZaloClient) syncGroupMembers(ctx context.Context, job *memberJob) time.
 		return memberProfileDelay
 	}
 	changes := c.members.newer(job.chat, job.roster.At)
-	for batch := range slices.Chunk(c.goneMembers(job.roster, changes, current), memberBatchSize) {
-		if !c.changeGroupMembers(ctx, key, batch) {
+	var batches [][]bridgev2.ChatMember
+	var others []bridgev2.ChatMember
+	for _, member := range c.goneMembers(job.roster, changes, current) {
+		if change := changes[string(member.Sender)]; change.shown && !change.removed {
+			batches = append(batches, []bridgev2.ChatMember{member})
+		} else {
+			others = append(others, member)
+		}
+	}
+	left := len(batches)
+	for i, batch := range slices.AppendSeq(batches, slices.Chunk(others, memberBatchSize)) {
+		// Beeper says "left" only if the person is the sender of the change.
+		var sender bridgev2.EventSender
+		if i < left {
+			sender = batch[0].EventSender
+		}
+		if !c.changeGroupMembers(ctx, key, sender, batch) {
 			log.Warn().Msg("Removing Zalo group members was interrupted")
 			return memberProfileDelay
 		}
@@ -412,7 +431,7 @@ func (c *ZaloClient) syncGroupMembers(ctx context.Context, job *memberJob) time.
 		members, unnamed, loadErr := c.loadMembers(ctx, uids, changes)
 		job.unnamed += unnamed
 		for batch := range slices.Chunk(members, memberBatchSize) {
-			if !c.changeGroupMembers(ctx, key, batch) {
+			if !c.changeGroupMembers(ctx, key, bridgev2.EventSender{}, batch) {
 				log.Warn().Msg("Adding Zalo group members was interrupted")
 				return memberProfileDelay
 			}
@@ -457,13 +476,12 @@ func (c *ZaloClient) goneMembers(roster GroupRoster, changes map[string]memberCh
 		if changed && change.joined || !changed && (!complete || listed[uid]) {
 			continue
 		}
-		gone = append(gone, bridgev2.ChatMember{
-			EventSender: bridgev2.EventSender{Sender: userID},
-			Membership:  event.MembershipLeave,
-			// Zalo lets people leave without telling the group, and the signal
-			// has no known field for that.
-			MemberEventExtra: hiddenMemberEvent(),
-		})
+		member := bridgev2.ChatMember{EventSender: bridgev2.EventSender{Sender: userID}, Membership: event.MembershipLeave}
+		// A list does not tell whether the chat was told.
+		if !change.shown {
+			member.MemberEventExtra = hiddenMemberEvent()
+		}
+		gone = append(gone, member)
 	}
 	slices.SortFunc(gone, func(a, b bridgev2.ChatMember) int { return strings.Compare(string(a.Sender), string(b.Sender)) })
 	return gone
@@ -560,7 +578,9 @@ func (c *ZaloClient) loadMembers(ctx context.Context, uids []string, changes map
 
 // changeGroupMembers waits for the batch, so that messages in the same chat
 // get their turn between two batches.
-func (c *ZaloClient) changeGroupMembers(ctx context.Context, key networkid.PortalKey, members []bridgev2.ChatMember) bool {
+//
+// The bot makes the change if there is no sender.
+func (c *ZaloClient) changeGroupMembers(ctx context.Context, key networkid.PortalKey, sender bridgev2.EventSender, members []bridgev2.ChatMember) bool {
 	list := &bridgev2.ChatMemberList{MemberMap: make(bridgev2.ChatMemberMap, len(members))}
 	for _, member := range members {
 		list.MemberMap[member.Sender] = member
@@ -570,6 +590,7 @@ func (c *ZaloClient) changeGroupMembers(ctx context.Context, key networkid.Porta
 		EventMeta: simplevent.EventMeta{
 			Type:           bridgev2.RemoteEventChatInfoChange,
 			PortalKey:      key,
+			Sender:         sender,
 			PostHandleFunc: func(context.Context, *bridgev2.Portal) { close(done) },
 		},
 		ChatInfoChange: &bridgev2.ChatInfoChange{MemberChanges: list},

@@ -19,9 +19,11 @@ type GroupMemberSignal struct {
 	ChatID string // "g" + group id.
 	// Known is set for the acts whose meaning is certain. Joined then tells
 	// whether Members are in the group or out of it.
-	Known           bool
-	Joined          bool
-	Members         []GroupMember
+	Known   bool
+	Joined  bool
+	Members []GroupMember
+	// Hidden is set if Zalo's apps don't mention the change in the chat.
+	Hidden          bool
 	TimestampMillis int64
 }
 
@@ -60,6 +62,7 @@ func ParseGroupMemberSignal(ctrl map[string]any) (GroupMemberSignal, bool) {
 	if sig.TimestampMillis = wireTimestamp(data["time"]); sig.TimestampMillis == 0 {
 		sig.TimestampMillis = wireTimestamp(obj["ts"])
 	}
+	sig.Hidden = wireBool(data["hideGroupInfo"])
 	members := data["updateMembers"]
 	if s, ok := jsonStringValue(members); ok {
 		members = json.RawMessage(s)

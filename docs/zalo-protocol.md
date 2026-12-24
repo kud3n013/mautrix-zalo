@@ -118,7 +118,7 @@ An incoming item carries `quote` with `globalMsgId`, `cliMsgId` and `msg`. Sync 
 
 ## Group members
 
-Evidence: the web client and `ctdozlite` read the list the same way. The import has worked. No real join or leave signal has been seen yet.
+Evidence: the web client and `ctdozlite` read the list the same way. The import has worked. A real `leave` and `join` were applied within a second on 24 December 2026.
 
 `getmg-v2` lists a group's members in `memVerList` as `<uid>_<version>` strings. Beside it are `creatorId`, `adminIds`, `totalMember` and `setting`.
 
@@ -179,7 +179,9 @@ The bridge does not look for the hidden members in another way. Leaders and peop
 
 ### Notices
 
-Zalo shows a line in the chat when someone joins, so Beeper shows one too if a recent signal names a single person. Departures are always silent. Zalo has a way to leave without telling the group, and no field is known that marks it.
+Zalo shows a line in the chat when someone joins, leaves or is removed. Beeper shows one too if a recent signal names a single person. The web client shows no line if the signal has `hideGroupInfo`, and neither does the bridge. Zalo also lets people leave without telling the group: only its leaders learn about it. Presumably that sets the same field, but no such signal has been seen yet.
+
+A person who leaves is the sender of the change, so that Beeper says they left. The bridge bot removes the others.
 
 ### Log lines
 
@@ -187,7 +189,7 @@ Zalo shows a line in the chat when someone joins, so Beeper shows one too if a r
 | --- | --- |
 | "Updated Zalo group members" | The counts for one group. `skipped` are people without a name. `unlisted` is how many more members Zalo counts than it lists. `hidden` is `lockViewMember`. `group_type` and `group_sub_type` are Zalo's own codes, whose meaning is not confirmed |
 | "Checked Zalo group members" | The number of groups whose list is `complete`, `hidden`, `short` without being hidden, or `missing` |
-| "Zalo group member signal" | The act, age, counts and key names of each signal |
+| "Zalo group member signal" | The act, age, counts and key names of each signal. `hidden` is `hideGroupInfo` |
 
 ## Mentions
 

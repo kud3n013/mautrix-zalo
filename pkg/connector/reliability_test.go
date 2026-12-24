@@ -30,7 +30,7 @@ type flakyMatrix struct {
 	*recallMatrix
 	fault    func(body string) (delivered bool, err error)
 	txns     map[string]id.EventID
-	statuses map[id.EventID]event.MessageStatus
+	statuses map[id.EventID][]event.MessageStatus
 }
 
 type flakyIntent struct {
@@ -43,7 +43,7 @@ func (m *flakyMatrix) GhostIntent(u networkid.UserID) bridgev2.MatrixAPI {
 }
 
 func (m *flakyMatrix) SendMessageStatus(_ context.Context, status *bridgev2.MessageStatus, info *bridgev2.MessageStatusEventInfo) {
-	m.statuses[info.SourceEventID] = status.Status
+	m.statuses[info.SourceEventID] = append(m.statuses[info.SourceEventID], status.Status)
 }
 
 func (i flakyIntent) SendMessage(ctx context.Context, room id.RoomID, kind event.Type, content *event.Content, extra *bridgev2.MatrixSendExtra) (*mautrix.RespSendEvent, error) {
@@ -73,7 +73,7 @@ func (i flakyIntent) SendMessage(ctx context.Context, room id.RoomID, kind event
 }
 
 func (b *captionBridge) flaky() *flakyMatrix {
-	m := &flakyMatrix{recallMatrix: b.matrix, txns: map[string]id.EventID{}, statuses: map[id.EventID]event.MessageStatus{}}
+	m := &flakyMatrix{recallMatrix: b.matrix, txns: map[string]id.EventID{}, statuses: map[id.EventID][]event.MessageStatus{}}
 	b.login.Bridge.Matrix = m
 	return m
 }
@@ -116,15 +116,6 @@ func TestIncomingBurstAcrossBeeperOutage(t *testing.T) {
 	b.drain()
 	if got := m.bodies(); !slices.Equal(got, want) || b.pending() != 0 || b.count("SELECT COUNT(*) FROM message") != len(page) {
 		t.Fatalf("got %q, %d still waiting", got, b.pending())
-	}
-}
-
-// knownGap keeps the reproduction of a fault that is not fixed yet. The test
-// starts to pass once the fault is gone, and fails if it changes.
-func knownGap(t *testing.T, found bool, gap string) {
-	t.Helper()
-	if found {
-		t.Skip("KNOWN GAP: " + gap)
 	}
 }
 
@@ -235,22 +226,15 @@ func TestRepeatedTextWithLostConfirmations(t *testing.T) {
 // text. The bridge must not send it again by itself, but should say so.
 func TestSendInterruptedByRestart(t *testing.T) {
 	b := newCaptionBridge(t)
-	b.flaky()
-	b.session.(*liveSession).do = func(context.Context, netpolicy.Request) (netpolicy.Response, error) {
-		panic("the process ends here")
-	}
-	func() {
-		defer func() { _ = recover() }()
-		_, _ = b.sendQueuedMessage(t.Context(), captioned("2002", 1, ""))
-	}()
+	b.cutOff(captioned("2002", 1, ""))
 	b.restart()
 	m := b.flaky()
+	b.waitForEchoes()
 	b.work()
 	if len(b.posts) != 0 || b.states() != "uncertain" {
 		t.Fatalf("posts %q, states %q", b.posts, b.states())
 	}
-	knownGap(t, len(m.statuses) == 0 && len(m.sent) == 0, "a text cut off by a restart stays uncertain and Beeper is never told")
-	if m.statuses["$1"] != event.MessageStatusFail {
+	if !slices.Equal(m.statuses["$1"], []event.MessageStatus{event.MessageStatusFail}) {
 		t.Fatalf("status %q", m.statuses["$1"])
 	}
 }

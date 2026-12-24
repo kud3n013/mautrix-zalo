@@ -55,6 +55,7 @@ type ZaloClient struct {
 	pollCancel    context.CancelFunc
 	pollMu        sync.Mutex
 	outboxMu      [64]sync.Mutex
+	echoes        echoWindow
 	seenMessages  map[string]struct{}
 	baselineReady bool
 	phoneSync     phoneSyncState

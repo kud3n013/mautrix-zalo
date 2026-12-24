@@ -101,6 +101,7 @@ func (b *captionBridge) restart() {
 	}
 	b.open()
 	b.connect()
+	b.echoes.restart()
 }
 
 func (b *captionBridge) work() {
@@ -108,6 +109,15 @@ func (b *captionBridge) work() {
 	// The worker leaves the newest jobs alone for a few seconds.
 	b.exec("UPDATE zalo_outbox SET client_id=client_id-100000 WHERE client_id>$1", time.Now().UnixMilli()-50000)
 	_ = b.retryMessages(b.t.Context(), b.session.(identifiedTextSender))
+	if err := b.tellUnconfirmed(b.t.Context()); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// waitForEchoes lets the time pass that Zalo gets to repeat a message.
+func (b *captionBridge) waitForEchoes() {
+	b.echoes.restart()
+	b.echoes.caughtUp(-time.Second)
 }
 
 func (b *captionBridge) states() string {

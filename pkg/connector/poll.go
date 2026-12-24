@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -110,8 +109,9 @@ func (c *ZaloClient) startPoller() {
 	go c.runMemberCheck(ctx)
 	if c.connector != nil && c.connector.delivery != nil {
 		gate := &recoveryGate{wake: wake}
+		c.echoes.restart()
 		go c.runOutbox(ctx)
-		if os.Getenv("ZALO_CHAT_STREAM") == "1" {
+		if chatStreamEnabled() {
 			gate.set(true)
 			go c.streamLoop(ctx, wake, gate)
 		}

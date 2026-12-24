@@ -24,6 +24,7 @@ const captionSuffix = "#caption"
 
 const (
 	captionUnconfirmed = "Your attachment is on Zalo, but Zalo didn't confirm its caption. Check the chat in Zalo before you send the text again."
+	captionConfirmed   = "Zalo has now confirmed the caption of your attachment. You don't need to send it again."
 	captionNotRecalled = "You deleted an attachment in Beeper. It was recalled, but its caption may still be on Zalo. Check the chat in Zalo."
 )
 
@@ -101,7 +102,7 @@ func (c *ZaloClient) submitCaption(ctx context.Context, sender identifiedTextSen
 	}
 	if j.state == "queued" {
 		if _, err = c.submit(ctx, sender, j); errors.Is(err, errSendUnknown) {
-			c.captionNotice(ctx, j, captionUnconfirmed)
+			c.captionUnknown(ctx, j)
 		}
 	}
 	if j.state == "accepted" && c.login.Bridge != nil {
@@ -111,14 +112,28 @@ func (c *ZaloClient) submitCaption(ctx context.Context, sender identifiedTextSen
 	}
 }
 
-func (c *ZaloClient) captionNotice(ctx context.Context, j *outgoingJob, text string) {
+// captionUnknown tells the user, or leaves that to tellUnconfirmed.
+func (c *ZaloClient) captionUnknown(ctx context.Context, j *outgoingJob) {
+	if !c.captionNotice(ctx, j, captionUnconfirmed) {
+		c.echoes.restart()
+	} else if err := c.connector.delivery.markTold(context.WithoutCancel(ctx), j); err != nil {
+		c.login.Log.Err(err).Msg("Failed to record an unconfirmed Zalo caption")
+	}
+}
+
+// captionNotice reports whether Beeper has the notice. Sending the same one
+// again repeats its transaction ID.
+func (c *ZaloClient) captionNotice(ctx context.Context, j *outgoingJob, text string) bool {
 	if c.login.Bridge == nil || c.login.Bridge.Bot == nil {
-		return
+		return false
 	}
 	content := &event.Content{Parsed: &event.MessageEventContent{MsgType: event.MsgNotice, Body: text}}
-	if _, err := c.login.Bridge.Bot.SendMessage(context.WithoutCancel(ctx), id.RoomID(j.room), event.EventMessage, content, nil); err != nil {
+	extra := &bridgev2.MatrixSendExtra{TransactionID: steadyTxnID("notice", j.room, j.login, j.mxid, text)}
+	if _, err := c.login.Bridge.Bot.SendMessage(context.WithoutCancel(ctx), id.RoomID(j.room), event.EventMessage, content, extra); err != nil {
 		c.login.Log.Warn().Err(err).Msg("Failed to send caption notice")
+		return false
 	}
+	return true
 }
 
 // recallCaption removes the caption of an attachment that was just recalled.

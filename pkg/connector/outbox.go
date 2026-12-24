@@ -61,6 +61,7 @@ var (
 	errUploadRejected = bridgev2.WrapErrorInStatus(errors.New("Attachment transfer failed. No message was sent.")).WithStatus(event.MessageStatusFail).WithIsCertain(true).WithErrorAsMessage()
 	errUploadOffline  = errors.New("zalo: upload unavailable before delivery")
 	errSendPending    = bridgev2.WrapErrorInStatus(errors.New("Zalo message queued for retry")).WithStatus(event.MessageStatusPending).WithErrorAsMessage()
+	errSendChecking   = bridgev2.WrapErrorInStatus(errors.New("Checking whether Zalo received this message")).WithStatus(event.MessageStatusPending).WithErrorAsMessage()
 	errSendUnknown    = bridgev2.WrapErrorInStatus(errors.New("Zalo delivery unconfirmed. Check the conversation before resending.")).WithStatus(event.MessageStatusFail).WithIsCertain(false).WithErrorAsMessage()
 )
 
@@ -129,7 +130,18 @@ func (c *ZaloClient) sendQueuedMessage(ctx context.Context, msg *bridgev2.Matrix
 	if j.chat != chat || j.room != string(msg.Event.RoomID) || j.sender != string(msg.Event.Sender) {
 		return RemoteMessage{}, errors.New("zalo: outgoing identity mismatch")
 	}
+	if j.state == "uncertain" {
+		// Beeper repeats an event whose send was cut off. The echo may still come.
+		if told, err := s.wasTold(ctx, &j); err != nil {
+			return RemoteMessage{}, err
+		} else if !told {
+			return RemoteMessage{}, errSendChecking
+		}
+	}
 	sent, err := c.submit(ctx, sender, &j)
+	if errors.Is(err, errSendUnknown) {
+		c.reported(ctx, &j)
+	}
 	if err == nil && caption != nil {
 		c.submitCaption(ctx, sender, caption.mxid)
 	}
@@ -382,6 +394,8 @@ func (c *ZaloClient) finishSend(ctx context.Context, j *outgoingJob) error {
 		}
 		if !j.isCaption() {
 			c.sendJobStatus(ctx, j, bridgev2.MessageStatus{Status: event.MessageStatusSuccess})
+		} else if told, err := c.connector.delivery.wasTold(ctx, j); err == nil && told {
+			c.captionNotice(ctx, j, captionConfirmed)
 		}
 	}
 	if part.Room.ID != networkid.PortalID(j.chat) || part.Room.Receiver != c.login.ID || (part.MXID != id.EventID(j.mxid) && !(j.isCaption() && part.HasFakeMXID())) || part.SenderID != c.remoteUserID {
@@ -409,6 +423,9 @@ func (c *ZaloClient) runOutbox(ctx context.Context) {
 	for {
 		if err := c.retryMessages(ctx, sender); err != nil && ctx.Err() == nil {
 			c.login.Log.Warn().Msg("Zalo message queue recovery deferred")
+		}
+		if err := c.tellUnconfirmed(ctx); err != nil && ctx.Err() == nil {
+			c.login.Log.Err(err).Msg("Failed to report unconfirmed Zalo messages")
 		}
 		select {
 		case <-ctx.Done():
@@ -500,9 +517,10 @@ func (c *ZaloClient) retryJob(ctx context.Context, sender identifiedTextSender, 
 			return nil
 		}
 		if errors.Is(err, errSendUnknown) && j.isCaption() {
-			c.captionNotice(ctx, j, captionUnconfirmed)
+			c.captionUnknown(ctx, j)
 		} else if errors.Is(err, errSendUnknown) {
 			c.sendJobStatus(ctx, j, errSendUnknown)
+			c.reported(ctx, j)
 		}
 		if err != nil {
 			return err

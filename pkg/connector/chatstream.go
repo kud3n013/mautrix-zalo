@@ -64,7 +64,12 @@ func (c *ZaloClient) runChatStream(ctx context.Context, cursor string, gate *rec
 		return errors.New("zalo: chat stream requires a complete session")
 	}
 	runner := c.newSocketRunner(session, params, c.login.Log)
-	runner.Socket.OnChatRecovery = gate.set
+	runner.Socket.OnChatRecovery = func(active bool) {
+		gate.set(active)
+		if !active {
+			c.echoes.caughtUp(echoWait)
+		}
+	}
 	if err := runner.Socket.EnableChat(params.UIN, cursor, save); err != nil {
 		return err
 	}

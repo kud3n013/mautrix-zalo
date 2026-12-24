@@ -50,6 +50,25 @@ func newDeliveryStore(ctx context.Context, db *dbutil.Database) (*deliveryStore,
 			return nil, fmt.Errorf("add inbox hold: %w", err)
 		}
 	}
+	if exists, err := db.ColumnExists(ctx, "zalo_outbox", "told"); err != nil {
+		return nil, fmt.Errorf("inspect outbox: %w", err)
+	} else if !exists {
+		err = db.DoTxn(ctx, nil, func(ctx context.Context) error {
+			if _, err := db.Exec(ctx, "ALTER TABLE zalo_outbox ADD COLUMN told BIGINT NOT NULL DEFAULT 0"); err != nil {
+				return err
+			}
+			// Don't report every unconfirmed message of the past, only one that
+			// this update may have cut off.
+			_, err := db.Exec(ctx, "UPDATE zalo_outbox SET told=1 WHERE state='uncertain' AND client_id<$1", time.Now().Add(-time.Hour).UnixMilli())
+			return err
+		})
+		if err != nil {
+			return nil, fmt.Errorf("add outbox told: %w", err)
+		}
+	}
+	if _, err := db.Exec(ctx, "CREATE INDEX IF NOT EXISTS zalo_untold ON zalo_outbox(login_id,client_id) WHERE state='uncertain' AND told=0"); err != nil {
+		return nil, fmt.Errorf("index outbox: %w", err)
+	}
 	if _, err := db.Exec(ctx, "CREATE INDEX IF NOT EXISTS zalo_held ON zalo_inbox(login_id,chat,ts) WHERE hold>0"); err != nil {
 		return nil, fmt.Errorf("index inbox: %w", err)
 	}
@@ -179,6 +198,11 @@ func (c *ZaloClient) ingest(ctx context.Context, b zalolib.LastMsgsBatch, cursor
 	base, err := s.save(ctx, string(c.login.ID), b.Messages, cursor, started)
 	if err != nil {
 		return false, err
+	}
+	if cursor == nil && chatStreamEnabled() {
+		c.echoes.caughtUp(echoWaitAlone)
+	} else {
+		c.echoes.caughtUp(echoWait)
 	}
 	c.indexLiveBatch(b)
 	for _, m := range b.Messages {

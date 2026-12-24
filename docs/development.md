@@ -88,7 +88,7 @@ GitHub also runs `gofmt -l .` (it must print nothing), the build, `python3 -m co
 - They read both files in `config/`, merge them in a temporary file, and check the result with `scripts/check_beeper_config.py`.
 - They check the syntax of `build.sh` and `docker-run.sh`, and that `build.sh` stops without a `go.mod`.
 - They check that the README and this guide still contain certain commands and warnings.
-- They run the [reliability checker](reliability-test.md) on invented databases.
+- They run the [reliability checker](reliability-test.md) and the check of repeated requests on invented databases and servers.
 - They do not build the bridge and do not contact Beeper or Zalo.
 
 ### What the Go tests cover
@@ -97,11 +97,7 @@ The tests work offline. They cover repeated texts, equal timestamps, pages that 
 
 `pkg/connector/probe_live_test.go` is different. It uses a real session from a bridge database, and is skipped unless `ZALO_PROBE_DB` is set.
 
-A skipped test that says `KNOWN GAP` reproduces a fault that is not fixed yet. To list them:
-
-```bash
-go test ./pkg/connector -run 'OrderAfter|LostBeeper|InterruptedByRestart' -v
-```
+Failures between Beeper, the bridge and Zalo are in `reliability_test.go`, `order_test.go`, `steady_test.go` and `unconfirmed_test.go`. `steady_test.go` uses the framework's real Matrix client with a local server that follows the specification. It does not show what Beeper's server does. [Two live checks](reliability-test.md#what-the-offline-tests-show) cover that.
 
 ## Rules for the code
 

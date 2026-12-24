@@ -71,7 +71,20 @@ There are two sources. Both write to `zalo_inbox`.
 
 **Order after a connection loss.** The bridge saves the pages of the stream and the snapshot first, and then delivers everything sorted by time. It starts delivering after the last recovery page, or after 15 seconds. A message that is found after newer ones have reached Beeper can still appear late.
 
-**Delivery to Beeper.** A worker runs every 5 seconds and whenever something new is saved. It takes up to 256 items at a time. An item is finished only when the bridge has saved which Matrix event belongs to it. Until then it is tried again after 30 seconds, or 5 minutes for media.
+**Delivery to Beeper.** A worker runs every 5 seconds and whenever something new is saved. It takes up to 256 items at a time. An item is finished only when the bridge has saved which Matrix event belongs to it. Until then it is tried again.
+
+**Order within a chat.** Messages reach Beeper in the order in which they were sent. If one fails, the later ones in that chat wait for it, and so do reactions and recalls. Other chats go on. The column `hold` in `zalo_inbox` stores this.
+
+| Failure | Next attempt | How long the chat waits |
+| --- | --- | --- |
+| Beeper can't be reached, or limits requests | After 30 seconds | Until Beeper is back |
+| Beeper refuses the message | After 5, 15 and 30 seconds | 4 attempts, about a minute |
+| Beeper works, but this message fails for an unclear reason | After 5, 15, 30 and then every 60 seconds | 15 attempts, about 12 minutes |
+| A photo, file or sticker can't be loaded, while Zalo works | After 15 and 30 seconds | 3 attempts, usually about a minute. A slow server can take longer |
+
+After that the chat goes on without the message. It is still tried every 5 minutes, and then appears late. Phone history leaves out messages that are still waiting here. A read position from Zalo for a message that is not in Beeper yet is not kept.
+
+**Repeated attempts.** Beeper can have a message although its answer was lost. Every attempt for the same message therefore uses the same transaction ID, a hash of the room, login, chat, message and part. A server that follows the Matrix specification then returns the first event. Whether Beeper's server does this is [not confirmed yet](reliability-test.md#check-repeated-requests-to-beeper). Reactions, edits and removals have no such ID.
 
 **Reconnecting.** The websocket retries after 1 second, then waits longer each time, up to 30 seconds. It sends a ping every 15 seconds. If the stream stops as a whole, it starts again after 1 second to 1 minute.
 
@@ -90,7 +103,9 @@ Each message from Beeper is saved in `zalo_outbox` before it is sent, with its M
 
 The state changes to `uncertain` *before* the request goes out. If the bridge stops at that moment, it can't send the message twice. Only when the connection to Zalo could not be opened at all does the message go back to `queued`. In every other case Beeper shows "Zalo delivery unconfirmed. Check the conversation before resending."
 
-**Captions.** A photo carries its caption. For any other file the caption is a separate text with its own row, saved together with the file. It goes out right after the file, before later messages. If the file is rejected, so is the caption. If the file stays `uncertain`, the caption waits for the echo of the file and does not hold up the chat. If Zalo does not confirm the caption, the bridge writes a notice in the chat and does not send it again. Beeper shows both as one message, so the text has a row without a Matrix event in the message table. This keeps phone history from adding it again. A reaction in Zalo to the caption alone is not shown.
+**Interrupted sends.** If the bridge stops during a request, or Beeper can't be reached at the end of it, Beeper gets that message later. After a restart the bridge first waits for an echo: 2 minutes after the realtime connection has caught up, or 10 minutes if only the snapshot works. The column `told` makes sure that each message is reported once. If an echo arrives after the report, Beeper shows the message as delivered.
+
+**Captions.** A photo carries its caption. For any other file the caption is a separate text with its own row, saved together with the file. It goes out right after the file, before later messages. If the file is rejected, so is the caption. If the file stays `uncertain`, the caption waits for the echo of the file and does not hold up the chat. If Zalo does not confirm the caption, the bridge writes a notice in the chat and does not send it again. A late echo leads to a second notice that the caption has arrived. Beeper shows both as one message, so the text has a row without a Matrix event in the message table. This keeps phone history from adding it again. A reaction in Zalo to the caption alone is not shown.
 
 **Echo.** Zalo also sends your own messages back. An echo can confirm an `uncertain` message if all of these match:
 

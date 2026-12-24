@@ -119,7 +119,7 @@ The database shows what the bridge did, not what the apps show. So compare both 
 | `still waiting` | Late: saved in `zalo_inbox` or `zalo_outbox`, and tried again. Check once more after 5 minutes |
 | `unconfirmed` | Zalo never answered (`uncertain` in the outbox). The bridge doesn't send it again. Look in Zalo |
 | `duplicated` | More copies than were sent |
-| `out of order` | Arrived after a message with a higher number |
+| `out of order` | Arrived after a message with a higher number. From Zalo, this should happen only if Beeper kept refusing the message, its photo could not be loaded, or Zalo delivered it late |
 | `slowest` | The longest delay. To Beeper it comes from the logs. To Zalo it is counted from when the bridge got the message |
 
 The last line and the exit code say whether anything is lost, doubled or waiting. Remove the two scripts and `7b1.bin` afterwards.
@@ -130,7 +130,7 @@ The last line and the exit code say whether anything is lost, doubled or waiting
 | --- | --- |
 | All | No label is missing or doubled, in the checker and in both apps. Nothing is waiting 5 minutes after the connection is back |
 | 1 | No message took longer than 10 seconds, and none is out of order |
-| 2, 3, 4 | An `unconfirmed` message is acceptable only if Beeper marked it as not delivered. If it isn't in Zalo either, note it as a reported failure, not as a loss |
+| 2, 3, 4 | An `unconfirmed` message is acceptable only if Beeper marked it as not delivered within 5 minutes after the connection was back. If it isn't in Zalo either, note it as a reported failure, not as a loss |
 | 5 | The result counts for "same moment" only if the checker reports messages that share a millisecond |
 | 6 | The messages from your phone appear in Beeper as your own |
 | 7 | The file opens for the other person, has its full size, and comes before the three texts |
@@ -158,11 +158,49 @@ The Go tests already cover these cases without a network:
 | An upload that breaks off at every stage | `TestMediaOutboxInterruptedTransfer`, `TestOutboxWorkerResumesAndMapsMedia` |
 | A burst while Beeper can't be reached, with a restart and a replay | `TestIncomingBurstAcrossBeeperOutage` |
 | Identical texts with lost answers, and one more from the Zalo app | `TestRepeatedTextWithLostConfirmations` |
+| One message to Beeper fails. The later ones in the chat wait for it | `TestOrderAfterOneFailedBeeperSend`, `TestOrderInRealPortalQueue` |
+| Beeper keeps refusing a message, or a photo can't be loaded. The chat goes on after a while | `TestRefusedMessageLetsChatContinue`, `TestBrokenPhotoLetsChatContinue` |
+| Beeper is away for long. No message loses its place | `TestOutageKeepsOrder` |
+| Beeper has a message, but its answer is lost. The next attempt repeats the transaction ID, also in encrypted rooms, for media and for your own messages | `TestLostBeeperReply`, `TestRetryRepeatsTransaction` |
+| The bridge stops while it sends a text, a file or a caption to Zalo. Beeper is told once, and an echo corrects it | `TestSendInterruptedByRestart`, `TestInterruptedSendIsReportedOnce`, `TestInterruptedCaptionIsReportedOnce` |
 
-Three tests reproduce faults that are not fixed yet. Expect them in the live test:
+These tests use invented servers. Two things depend on Beeper itself: what its server does with a repeated transaction ID, and how the apps show an unconfirmed message. The next two checks are for that.
 
-| Fault | Test |
+### Check repeated requests to Beeper
+
+If Beeper's answer to a message is lost, the bridge sends the message again with the same transaction ID. The Matrix specification says that the server then returns the first event. Beeper has not documented whether its server does, or for how long it remembers. If it doesn't, the message appears twice.
+
+The script sends one request twice as the other person and twice as you, and compares the answers. You see one line in the test chat: "Retry check. This line should appear once." Nothing goes to Zalo, and the bridge can keep running. Run it in the repository folder on the bridge's computer, with the paths of the bridge's data folder:
+
+```bash
+python3 scripts/check_beeper_retry.py DATA/config.yaml DATA/sh-zalo.db --chat "NAME"
+```
+
+| Result | Meaning |
 | --- | --- |
-| Beeper gets a message, but the bridge stops or loses the connection before it learns that. The bridge sends it again, and Beeper shows it twice | `TestLostBeeperReply` |
-| The bridge stops while it sends a text to Zalo. If Zalo didn't get the text, it is lost and Beeper doesn't say so. The checker shows it as `unconfirmed` | `TestSendInterruptedByRestart` |
-| One message to Beeper fails once. The messages after it don't wait, so it arrives behind them | `TestOrderAfterOneFailedBeeperSend` |
+| `Beeper recognized the repeated requests` | A quick retry makes no double. Run the printed `--repeat` line after an hour, after a day and after a restart of the bridge, to see how long that holds |
+| `Beeper did not recognize a repeated request` | A lost answer still leads to a double |
+
+Also look at the chat in Beeper: the line must be there once, and "second attempt" must not appear.
+
+### Check an unconfirmed message in Beeper
+
+The bridge has to stop while Zalo doesn't answer. Use only the test chat, and a step number that is still free, such as 8.
+
+1. Cut the connection to Zalo but keep Beeper, with the command from step 7.
+2. Send `8b1` from Beeper. Within 10 seconds, end the bridge without a clean stop:
+
+   ```bash
+   systemctl --user kill -s KILL mautrix-zalo-bridge
+   ```
+
+3. Start it again. The new process is not cut.
+
+   ```bash
+   systemctl --user start mautrix-zalo-bridge
+   ```
+
+4. Run the checker with `--expect 8b=1`. Go on only if it says `unconfirmed`. If not, repeat with a new number.
+5. Wait 3 minutes, or 11 minutes if the realtime connection is off or fails. Beeper must show the message as not sent, with "Zalo delivery unconfirmed. Check the conversation before resending." The message must not be in Zalo.
+6. Restart the bridge and wait again. Beeper must not report the message a second time.
+7. Note what Beeper offers for this message on desktop and on the phone. If there is a **Retry**, use it once. Look in Zalo how many copies arrive.

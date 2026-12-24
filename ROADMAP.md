@@ -11,7 +11,8 @@ An item is done when it passes the checks in the [development guide](docs/develo
 
 ## 1. Reliability
 
-- [ ] Measure lost and duplicate messages in both directions across a disconnect and restart, including repeated text, matching timestamps and interrupted uploads.
+- [ ] Measure lost and duplicate messages in both directions across a disconnect and restart, including repeated text, matching timestamps and interrupted uploads. The [test](docs/reliability-test.md) is ready but has not been run.
+- [ ] Check with `scripts/check_beeper_retry.py` whether Beeper recognizes a repeated request, and how its apps show an unconfirmed message. The fixes for doubles and for silent losses after a restart rely on this.
 - [ ] Take inventory of old attachments that arrived as notices. Separate expired links from failures that can be retried, then repair the recoverable ones.
 - [ ] Check imported history in Beeper on mobile.
 - [ ] Confirm incoming group photos, files and voice notes.

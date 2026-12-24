@@ -56,7 +56,7 @@ const (
 const pollSchema = `CREATE TABLE IF NOT EXISTS zalo_poll (
  login_id TEXT NOT NULL, chat TEXT NOT NULL, poll_id TEXT NOT NULL, message TEXT NOT NULL,
  shown BOOLEAN NOT NULL, hidden BOOLEAN NOT NULL DEFAULT false, ended BOOLEAN NOT NULL DEFAULT false,
- answers TEXT NOT NULL DEFAULT '',
+ answers TEXT NOT NULL DEFAULT '', expires BIGINT NOT NULL DEFAULT 0,
  PRIMARY KEY(login_id,chat,poll_id))`
 
 type pollAnswer struct {
@@ -70,6 +70,7 @@ type pollRow struct {
 	// hidden means that Beeper was told to keep the results hidden.
 	shown, hidden, ended bool
 	answers              []pollAnswer
+	expires              int64 // The deadline in milliseconds, or 0.
 }
 
 type pollSession interface {
@@ -82,9 +83,9 @@ type pollSession interface {
 func (s *deliveryStore) findPoll(ctx context.Context, login, chat, pollID, message string) (*pollRow, error) {
 	row := pollRow{chat: chat}
 	var answers string
-	err := s.db.QueryRow(ctx, `SELECT poll_id,message,shown,hidden,ended,answers FROM zalo_poll
+	err := s.db.QueryRow(ctx, `SELECT poll_id,message,shown,hidden,ended,answers,expires FROM zalo_poll
  WHERE login_id=$1 AND chat=$2 AND (poll_id=$3 OR (message=$4 AND shown))`, login, chat, pollID, message).
-		Scan(&row.id, &row.message, &row.shown, &row.hidden, &row.ended, &answers)
+		Scan(&row.id, &row.message, &row.shown, &row.hidden, &row.ended, &answers, &row.expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	} else if err != nil {
@@ -105,10 +106,10 @@ func (s *deliveryStore) savePoll(ctx context.Context, login string, row *pollRow
 		}
 		answers = string(raw)
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO zalo_poll(login_id,chat,poll_id,message,shown,hidden,ended,answers)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(login_id,chat,poll_id) DO UPDATE SET message=excluded.message,
- shown=excluded.shown,hidden=excluded.hidden,ended=excluded.ended,answers=excluded.answers`,
-		login, row.chat, row.id, row.message, row.shown, row.hidden, row.ended, answers)
+	_, err := s.db.Exec(ctx, `INSERT INTO zalo_poll(login_id,chat,poll_id,message,shown,hidden,ended,answers,expires)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(login_id,chat,poll_id) DO UPDATE SET message=excluded.message,
+ shown=excluded.shown,hidden=excluded.hidden,ended=excluded.ended,answers=excluded.answers,expires=excluded.expires`,
+		login, row.chat, row.id, row.message, row.shown, row.hidden, row.ended, answers, row.expires)
 	return err
 }
 
@@ -376,13 +377,14 @@ func (c *ZaloClient) showPoll(ctx context.Context, m zalolib.LiveMessage, detail
 	if err != nil {
 		return err
 	}
-	row := &pollRow{chat: m.ConversationID, id: detail.ID, message: m.ID(), shown: true, hidden: detail.Hidden()}
+	row := &pollRow{chat: m.ConversationID, id: detail.ID, message: m.ID(), shown: true, hidden: detail.Hidden(), expires: detail.ExpiresMillis}
 	row.matchAnswers(detail)
 	start := row.render(detail)
 	// Claim the poll before it is queued, so that the next event finds it.
 	if err = s.savePoll(ctx, login, row); err != nil {
 		return err
 	}
+	c.logPollFlags(detail)
 	sentAt := liveTime(m.TimestampMillis)
 	convert, posted := inTurn(c, m, turn, remoteSend{id, sender, sentAt}, func(_ context.Context, _ *bridgev2.Portal, _ bridgev2.MatrixAPI, part *bridgev2.ConvertedMessagePart) (*bridgev2.ConvertedMessage, error) {
 		return &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}}, nil
@@ -416,6 +418,16 @@ func pollLog(row *pollRow, action string) func(zerolog.Context) zerolog.Context 
 	}
 }
 
+// logPollFlags records how a poll is set up. It must not name the poll, the
+// group, the options or anybody.
+func (c *ZaloClient) logPollFlags(detail zalolib.PollDetail) {
+	c.login.Log.Info().
+		Bool("hide_until_vote", detail.HidePreview).Bool("joined", detail.Joined).Bool("anonymous", detail.Anonymous).
+		Bool("multiple", detail.MultiChoice).Bool("add_options", detail.AddOptions).Bool("closed", detail.Closed).
+		Bool("deadline", detail.ExpiresMillis > 0).Strs("missing", detail.MissingFlags).Strs("other_fields", detail.OtherFields).
+		Msg("Zalo poll settings")
+}
+
 func (c *ZaloClient) refreshPoll(ctx context.Context, row *pollRow) error {
 	detail, err := c.fetchPoll(ctx, row.chat, row.id)
 	if err != nil {
@@ -431,8 +443,8 @@ func (c *ZaloClient) syncPoll(ctx context.Context, row *pollRow, detail zalolib.
 	if err != nil || part == nil {
 		return err
 	}
-	changed := row.matchAnswers(detail) || row.hidden != detail.Hidden()
-	row.hidden = detail.Hidden()
+	changed := row.matchAnswers(detail) || row.hidden != detail.Hidden() || row.expires != detail.ExpiresMillis
+	row.hidden, row.expires = detail.Hidden(), detail.ExpiresMillis
 	if changed {
 		if err = c.connector.delivery.savePoll(ctx, string(c.login.ID), row); err != nil {
 			return err

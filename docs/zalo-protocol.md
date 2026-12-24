@@ -41,7 +41,7 @@ Summary of what has been seen. The [roadmap](../ROADMAP.md) has the full status.
 | Mentions | From Beeper: reported working in a test group on 22 December 2026 | One that comes from Zalo, and one in a text reply |
 | Recalls | Your own messages, both directions. By the other person in a direct chat | By someone else in a group, or a refusal |
 | Deletions | One, only for this account, in a group | For everyone, by a group admin |
-| Polls | Poll messages in groups, reading a poll, votes, one poll created in Beeper, and results in Beeper | A poll control, a closed poll, an anonymous one, and one with hidden results |
+| Polls | Poll messages in groups, reading a poll, votes, one poll created in Beeper, and results in Beeper | A poll control, a closed poll, an anonymous one, one with hidden results, any setting of a poll created in Beeper, and a pin |
 | Calls | A direct video call that was answered, a voice call that was cancelled, and group calls that were missed, answered and declined | A direct call that was declined |
 
 ## Evidence used
@@ -303,11 +303,36 @@ All requests use the `group_poll` host from the service map, or the group host i
 
 - `poll_id` and `option_ids` are numbers that can be larger than 2^53. `group_id` is a string without the `g`.
 - `option_ids` is the whole new selection. An empty list withdraws the vote.
-- `options` is a list of strings. `expired_time` 0 means no deadline. `src` 1 is the poll button next to the message box. The bridge sends the web client's defaults for the rest, except `allow_add_new_option`, which is false because Beeper does not offer it.
+- `options` is a list of strings. `expired_time` 0 means no deadline. `src` 1 is the poll button next to the message box. `poll_type` is always 0.
 - The create reply has `poll_id`, but no message ID is known. Error 166 means that the poll is closed or locked, and 161 on `create` means an invalid group.
 - The limits are the web client's defaults: 2 to 30 options, 120 characters each, and 200 for the question. The server can send others, which the bridge does not read.
 
 The detail has `question`, `creator`, `group_id`, `options[]` with `option_id`, `content`, `votes`, `voted` and `voters`, the `allow_*` and `is_*` settings, `joined`, `closed`, `expired_time` in milliseconds and `num_vote`. `is_hide_vote_preview` hides the results until `joined`, and the web client does not let such a vote be changed.
+
+### Settings
+
+| Field | Type | Meaning in the web client | From Beeper |
+| --- | --- | --- | --- |
+| `allow_multi_choices` | boolean | Any number of choices | The poll window |
+| `is_anonymous` | boolean | Participants can't see any voters | `anonymous` |
+| `is_hide_vote_preview` | boolean | Participants see the results only after they vote | `hide-results` |
+| `allow_add_new_option` | boolean | Others may add options | `add-options` |
+| `expired_time` | integer | Absolute time in milliseconds, 0 for none. The web client requires a future time | A duration |
+| `pinAct` | boolean | Pin the poll. The web client also pins it with a second request | `pin`, second request only |
+
+- The defaults of the bridge are false and 0. The web client starts with multiple choice and added options on.
+- The web client and the Android app turn off `allow_add_new_option` when the results are hidden, so the bridge refuses the two together.
+- Beeper's own option for hidden results is `undisclosed`: "Hide results until end of poll". Zalo has nothing with that meaning, because its results appear after each person's own vote. The bridge therefore does not offer Beeper's option (`poll_hidden_votes`) and refuses such a poll.
+- The settings in the detail reply have the same names. The web client's own database allows `is_hide_vote_preview` to be empty, so the server may leave it out.
+
+A pin uses the `group_board` host from the service map, or `https://groupboard-wpa.chat.zalo.me` for a session that was saved before the bridge kept it.
+
+| Request | Payload | Command |
+| --- | --- | --- |
+| `GET /api/board/pin/list` | `groupId`, `boardVersion` 0, `imei` | 12001 |
+| `GET /api/board/pinv2` | `grid` (the group without the `g`), `topicId` (the poll), `type` 3 | 12004 |
+
+The list has `items[]` with `id` and `type`, and `pinLimit`. The web client counts the items itself before it pins. Error 166 means that this account may not pin. An older request, `/api/board/pin` (12144), takes the same payload. The web client chooses between them with a server setting that the bridge does not read. The pin requests have not been used with a real group.
 
 The web client also has `option/add` (12083), `share` (12085) and `end` (12089). The bridge does not use them.
 
@@ -321,7 +346,11 @@ The detail does not keep the order of the options: after votes, a real poll with
 
 A vote is sent once. The bridge reads the poll before it, to reject a closed poll or an old option, and after it, because `error_code: 0` does not prove that the vote counts.
 
-A new poll is recorded in `zalo_poll_send` as `uncertain` before the request, which is made once. A refusal or a failed connection removes the row. After a lost reply the row stays, and the same Matrix event never sends again. The `create` event that comes back is matched by `poll_id`. If the reply was lost, it is matched only if exactly one attempt in the group within 5 minutes has the same question, options and type. The poll's message ID in Beeper is `<chat>/poll:<poll_id>`, and `zalo_message_alias` points Zalo's message ID to it.
+A new poll is recorded in `zalo_poll_send` as `uncertain` before the request, which is made once. A refusal or a failed connection removes the row. After a lost reply the row stays, and the same Matrix event never sends again. The settings from the command move from `zalo_poll_settings` into the row in the same transaction, and go back only after a refusal or a failed connection. The `create` event that comes back is matched by `poll_id`. If the reply was lost, it is matched only if exactly one attempt in the group within 5 minutes has the same question, options and type. The settings do not have to match, because Zalo may ignore one. If others may add options, there can be more options than were sent. The poll's message ID in Beeper is `<chat>/poll:<poll_id>`, and `zalo_message_alias` points Zalo's message ID to it.
+
+A poll with settings is read again within seconds, because `error_code: 0` does not prove that they were taken over. The bridge then pins it, corrects how Beeper shows hidden results, and writes a notice in the chat if something differs. The list of pins is read before and after the pin. This continues after a restart.
+
+Zalo sends no event when a deadline passes. `zalo_poll` keeps the deadline, and the bridge reads the poll once it is over and ends it in Beeper. It tries again, less and less often, for 7 days.
 
 If the poll can't be read for 2 minutes, a text line replaces it. A later event tries again.
 

@@ -26,11 +26,13 @@ import (
 
 // zalo_poll_send remembers each poll created in Beeper. The row is written as
 // uncertain before the request, so a restart or a repeated Matrix event can't
-// create a second poll in the group.
+// create a second poll in the group. settings has what the user chose with the
+// poll command, until the poll in Zalo has been compared with it.
 const pollSendSchema = `CREATE TABLE IF NOT EXISTS zalo_poll_send (
  login_id TEXT NOT NULL, mxid TEXT NOT NULL, chat TEXT NOT NULL, room TEXT NOT NULL,
  sender TEXT NOT NULL, txn TEXT NOT NULL, question TEXT NOT NULL, answers TEXT NOT NULL,
  multi BOOLEAN NOT NULL, state TEXT NOT NULL, poll_id TEXT NOT NULL DEFAULT '', ts BIGINT NOT NULL,
+ settings TEXT NOT NULL DEFAULT '',
  PRIMARY KEY(login_id,mxid))`
 
 const (
@@ -73,6 +75,10 @@ var (
 	errPollVoteUnknown   = pollError("Zalo didn't confirm the vote. Check the poll in Zalo", false)
 	errPollVoteIgnored   = pollError("Zalo accepted the request but didn't change your vote", true)
 	errPollCreateUnknown = pollError("Zalo didn't confirm the poll. Check the group in Zalo before you create it again", false)
+
+	errPollSettingsOld = pollError("the settings you chose for this poll are more than an hour old, so the poll was not created. Send them again with !zalo poll, or send !zalo poll reset for an ordinary poll", true)
+	// The settings went with the first attempt.
+	errPollCreateUnknownSettings = pollError("Zalo didn't confirm the poll. Check the group in Zalo before you create it again. In that case, choose its settings again first", false)
 )
 
 // pollRefused is an answer from Zalo with an error code.
@@ -86,6 +92,10 @@ func (s *liveSession) pollRequest(ctx context.Context, method, path string, payl
 	host := firstOr(s.meta.ServiceMap.GroupPoll, firstOr(s.meta.ServiceMap.Group, ""))
 	payload["imei"] = s.meta.IMEI
 	s.mu.RUnlock()
+	return s.pollRequestTo(ctx, method, host, path, payload)
+}
+
+func (s *liveSession) pollRequestTo(ctx context.Context, method, host, path string, payload map[string]any) (map[string]any, error) {
 	if host == "" {
 		return nil, errPollNotSent
 	}
@@ -129,16 +139,19 @@ type newPoll struct {
 	Question string
 	Options  []string
 	Multi    bool
+	Settings pollSettings
 }
 
 // createPoll sends the web client's defaults, except that others can't add
-// options: Beeper doesn't offer that choice, so the poll stays as written.
+// options unless the user asked for it, so the poll stays as written. The
+// deadline is an absolute time in milliseconds. pinAct stays off, because the
+// web client pins a poll with a request of its own as well: see pinPoll.
 func (s *liveSession) createPoll(ctx context.Context, chatID string, poll newPoll) (string, error) {
 	data, err := s.pollRequest(ctx, "POST", "/api/poll/create", map[string]any{
 		"group_id": strings.TrimPrefix(chatID, zalolib.GroupIDPrefix),
-		"question": poll.Question, "options": poll.Options, "expired_time": 0, "pinAct": false,
-		"allow_multi_choices": poll.Multi, "allow_add_new_option": false, "is_hide_vote_preview": false,
-		"is_anonymous": false, "poll_type": 0, "src": pollSourceChatBar,
+		"question": poll.Question, "options": poll.Options, "expired_time": poll.Settings.Expires, "pinAct": false,
+		"allow_multi_choices": poll.Multi, "allow_add_new_option": poll.Settings.AddOptions, "is_hide_vote_preview": poll.Settings.HideResults,
+		"is_anonymous": poll.Settings.Anonymous, "poll_type": 0, "src": pollSourceChatBar,
 	})
 	if err != nil {
 		return "", err
@@ -286,16 +299,20 @@ type pollJob struct {
 	answers                                                []pollAnswer
 	multi                                                  bool
 	ts                                                     int64
+	settings                                               pollSettings
 }
 
-const pollJobColumns = "mxid,chat,room,sender,txn,question,answers,multi,state,poll_id,ts"
+const pollJobColumns = "mxid,chat,room,sender,txn,question,answers,multi,state,poll_id,ts,settings"
 
 func scanPollJob(row interface{ Scan(...any) error }) (*pollJob, error) {
 	var j pollJob
-	var answers string
-	err := row.Scan(&j.mxid, &j.chat, &j.room, &j.sender, &j.txn, &j.question, &answers, &j.multi, &j.state, &j.pollID, &j.ts)
+	var answers, settings string
+	err := row.Scan(&j.mxid, &j.chat, &j.room, &j.sender, &j.txn, &j.question, &answers, &j.multi, &j.state, &j.pollID, &j.ts, &settings)
 	if err == nil {
 		err = json.Unmarshal([]byte(answers), &j.answers)
+	}
+	if err == nil {
+		j.settings, err = decodePollSettings(settings)
 	}
 	return &j, err
 }
@@ -333,32 +350,49 @@ func (c *ZaloClient) HandleMatrixPollStart(ctx context.Context, msg *bridgev2.Ma
 	s, login := c.connector.delivery, string(c.login.ID)
 	job := &pollJob{mxid: string(msg.Event.ID), chat: chat, room: string(msg.Event.RoomID), sender: string(msg.Event.Sender), txn: string(msg.InputTransactionID),
 		question: poll.Question, answers: answers, multi: poll.Multi, ts: time.Now().UnixMilli()}
-	res, err := s.db.Exec(ctx, `INSERT INTO zalo_poll_send(login_id,`+pollJobColumns+`)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'uncertain','',$10) ON CONFLICT(login_id,mxid) DO NOTHING`,
-		login, job.mxid, job.chat, job.room, job.sender, job.txn, job.question, string(rawAnswers), job.multi, job.ts)
+	fresh := false
+	err = s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		var known int
+		if err := s.db.QueryRow(ctx, "SELECT COUNT(*) FROM zalo_poll_send WHERE login_id=$1 AND mxid=$2", login, job.mxid).Scan(&known); err != nil || known > 0 {
+			return err
+		}
+		var err error
+		if job.settings, err = s.takePollSettings(ctx, login, chat, time.UnixMilli(job.ts)); err != nil {
+			return err
+		}
+		_, err = s.db.Exec(ctx, `INSERT INTO zalo_poll_send(login_id,`+pollJobColumns+`) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'uncertain','',$10,$11)`,
+			login, job.mxid, job.chat, job.room, job.sender, job.txn, job.question, string(rawAnswers), job.multi, job.ts, job.settings.encode())
+		fresh = err == nil
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if n, err := res.RowsAffected(); err != nil {
-		return nil, err
-	} else if n == 0 {
+	if !fresh {
 		// Matrix delivered the same event again.
 		old, err := scanPollJob(s.db.QueryRow(ctx, "SELECT "+pollJobColumns+" FROM zalo_poll_send WHERE login_id=$1 AND mxid=$2", login, job.mxid))
 		if err != nil {
 			return nil, err
 		} else if old.pollID == "" || old.chat != chat {
-			return nil, errPollCreateUnknown
+			return nil, old.unknown()
 		}
 		return c.createdPollResponse(msg.Portal.ID, old)
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, pollSendTimeout)
 	defer cancel()
+	poll.Settings = job.settings
 	job.pollID, err = session.createPoll(sendCtx, chat, poll)
 	// The poll may exist from here on, whatever happens to this request.
 	ctx = context.WithoutCancel(ctx)
 	var refused pollRefused
 	if errors.As(err, &refused) || errors.Is(err, errPollNotSent) {
-		if _, dbErr := s.db.Exec(ctx, "DELETE FROM zalo_poll_send WHERE login_id=$1 AND mxid=$2", login, job.mxid); dbErr != nil {
+		dbErr := s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+			if _, err := s.db.Exec(ctx, "DELETE FROM zalo_poll_send WHERE login_id=$1 AND mxid=$2", login, job.mxid); err != nil {
+				return err
+			}
+			return s.returnPollSettings(ctx, login, chat, job.settings)
+		})
+		if dbErr != nil {
 			return nil, dbErr
 		}
 		if refused.code != 0 {
@@ -366,12 +400,12 @@ func (c *ZaloClient) HandleMatrixPollStart(ctx context.Context, msg *bridgev2.Ma
 		}
 		return nil, errPollNotSent
 	} else if err != nil {
-		return nil, errPollCreateUnknown
+		return nil, job.unknown()
 	}
 	row, err := s.acceptPoll(ctx, login, job)
 	if err != nil {
 		c.login.Log.Err(err).Str("poll_id", job.pollID).Msg("Failed to record a poll created in Zalo")
-		return nil, errPollCreateUnknown
+		return nil, job.unknown()
 	}
 	// Learn the option ids now. If this fails, the next read does it.
 	if detail, err := c.fetchPoll(ctx, chat, row.id); err != nil {
@@ -382,6 +416,13 @@ func (c *ZaloClient) HandleMatrixPollStart(ctx context.Context, msg *bridgev2.Ma
 		}
 	}
 	return c.createdPollResponse(msg.Portal.ID, job)
+}
+
+func (j *pollJob) unknown() error {
+	if j.settings == (pollSettings{}) {
+		return errPollCreateUnknown
+	}
+	return errPollCreateUnknownSettings
 }
 
 func (c *ZaloClient) createdPollResponse(chat networkid.PortalID, job *pollJob) (*bridgev2.MatrixMessageResponse, error) {
@@ -401,7 +442,7 @@ func (c *ZaloClient) createdPollMessage(chat networkid.PortalID, job *pollJob) (
 
 // acceptPoll records the poll id of a new poll and links it to its message.
 func (s *deliveryStore) acceptPoll(ctx context.Context, login string, job *pollJob) (*pollRow, error) {
-	row := &pollRow{chat: job.chat, id: job.pollID, message: pollMessagePrefix + job.pollID, shown: true, answers: job.answers}
+	row := &pollRow{chat: job.chat, id: job.pollID, message: pollMessagePrefix + job.pollID, shown: true, answers: job.answers, expires: job.settings.Expires}
 	return row, s.db.DoTxn(ctx, nil, func(ctx context.Context) error {
 		if _, err := s.db.Exec(ctx, "UPDATE zalo_poll_send SET state='accepted',poll_id=$3 WHERE login_id=$1 AND mxid=$2", login, job.mxid, job.pollID); err != nil {
 			return err
@@ -422,7 +463,8 @@ func (s *deliveryStore) linkPollMessage(ctx context.Context, login string, row *
 
 // adoptCreatedPoll links the echo of a poll whose creation was not confirmed.
 // The echo has nothing from the request except its content, so the question,
-// every option and the time have to match exactly one attempt.
+// every option and the time have to match exactly one attempt. The settings
+// don't take part: Zalo may ignore one, and the user has to hear about that.
 func (c *ZaloClient) adoptCreatedPoll(ctx context.Context, m zalolib.LiveMessage, detail zalolib.PollDetail) (bool, error) {
 	s, login := c.connector.delivery, string(c.login.ID)
 	window := pollAdoptWindow.Milliseconds()
@@ -446,7 +488,12 @@ func (c *ZaloClient) adoptCreatedPoll(ctx context.Context, m zalolib.LiveMessage
 		for _, o := range detail.Options {
 			found = append(found, o.Text)
 		}
-		if job.question != detail.Question || job.multi != detail.MultiChoice || !sameOptions(sent, found) {
+		same := sameOptions(sent, found)
+		if job.settings.AddOptions {
+			// Somebody may have added one already.
+			same = !slices.ContainsFunc(sent, func(o string) bool { return !slices.Contains(found, o) })
+		}
+		if job.question != detail.Question || job.multi != detail.MultiChoice || !same {
 			continue
 		}
 		if match != nil {

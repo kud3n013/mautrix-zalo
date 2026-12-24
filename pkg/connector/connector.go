@@ -77,7 +77,7 @@ func (z *ZaloConnector) Start(ctx context.Context) error {
 		}
 	}
 	if proc, ok := z.Bridge.Commands.(*commands.Processor); ok {
-		proc.AddHandlers(phoneSyncCommand, historyRepairCommand, seenCommand)
+		proc.AddHandlers(phoneSyncCommand, historyRepairCommand, seenCommand, pollCommand)
 	}
 	if z.Bridge.Bot == nil {
 		return nil

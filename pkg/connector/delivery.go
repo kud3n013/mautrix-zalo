@@ -27,7 +27,7 @@ func newDeliveryStore(ctx context.Context, db *dbutil.Database) (*deliveryStore,
 		"CREATE TABLE IF NOT EXISTS zalo_resume (login_id TEXT PRIMARY KEY, checkpoint TEXT NOT NULL DEFAULT '', initialized BOOLEAN NOT NULL DEFAULT false)",
 		"CREATE TABLE IF NOT EXISTS zalo_inbox (login_id TEXT NOT NULL, chat TEXT NOT NULL, mid TEXT NOT NULL, ts BIGINT NOT NULL, payload TEXT NOT NULL, retry BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(login_id,chat,mid))",
 		"CREATE INDEX IF NOT EXISTS zalo_pending ON zalo_inbox(login_id,retry,ts) WHERE payload<>''",
-		outboxSchema, aliasSchema, recallSchema, historySchema, pollSchema, pollSendSchema, seenSchema, seenGeneralSchema,
+		outboxSchema, aliasSchema, recallSchema, historySchema, pollSchema, pollSendSchema, pollSettingsSchema, seenSchema, seenGeneralSchema,
 		"CREATE INDEX IF NOT EXISTS zalo_outbox_retry ON zalo_outbox(login_id,client_id) WHERE state IN ('queued','accepted')",
 	} {
 		if _, err := db.Exec(ctx, ddl); err != nil {
@@ -71,6 +71,18 @@ func newDeliveryStore(ctx context.Context, db *dbutil.Database) (*deliveryStore,
 	} else if !exists {
 		if _, err = db.Exec(ctx, "ALTER TABLE zalo_seen_choice ADD COLUMN shown_ts BIGINT NOT NULL DEFAULT 0"); err != nil {
 			return nil, fmt.Errorf("add seen choice time: %w", err)
+		}
+	}
+	for _, column := range []struct{ table, name, kind string }{
+		{"zalo_poll", "expires", "BIGINT NOT NULL DEFAULT 0"},
+		{"zalo_poll_send", "settings", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if exists, err := db.ColumnExists(ctx, column.table, column.name); err != nil {
+			return nil, fmt.Errorf("inspect polls: %w", err)
+		} else if !exists {
+			if _, err = db.Exec(ctx, "ALTER TABLE "+column.table+" ADD COLUMN "+column.name+" "+column.kind); err != nil {
+				return nil, fmt.Errorf("add poll %s: %w", column.name, err)
+			}
 		}
 	}
 	if _, err := db.Exec(ctx, "CREATE INDEX IF NOT EXISTS zalo_untold ON zalo_outbox(login_id,client_id) WHERE state='uncertain' AND told=0"); err != nil {

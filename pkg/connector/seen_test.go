@@ -32,7 +32,7 @@ func (b *recallBridge) say(room id.RoomID, text string) string {
 		b.t.Fatal("no login for the command", err)
 	}
 	proc := commands.NewProcessor(br).(*commands.Processor)
-	proc.AddHandlers(seenCommand)
+	proc.AddHandlers(seenCommand, pollCommand)
 	before := len(b.matrix.sent)
 	proc.Handle(b.t.Context(), room, "$command", user, text, "")
 	if len(b.matrix.sent) != before+1 || b.matrix.sent[before].as != "@bot:test" {

@@ -43,9 +43,10 @@ Polls belong to group chats. Synced history shows them as text. All three parts 
 
 | Status | Feature | Direction | Evidence | Notes |
 | --- | --- | --- | --- | --- |
-| Needs live check | Show polls and results | Zalo to Beeper | Known | A real poll appeared in Beeper, and Beeper asks the bridge for the results. Zalo returned the options in another order after votes, which also moved them in Beeper. The bridge now keeps the order; this fix still needs a live check. Still to confirm: an added option, a closed poll, an anonymous poll, a poll with hidden results, and Beeper on mobile. |
+| Needs live check | Show polls and results | Zalo to Beeper | Known | A real poll appeared in Beeper, and Beeper asks the bridge for the results. Zalo returned the options in another order after votes, which also moved them in Beeper. The bridge now keeps the order; this fix still needs a live check. Still to confirm: an added option, a closed poll, an anonymous poll, a poll with hidden results, and Beeper on mobile. On 24 December 2026, a poll that was believed to hide its results arrived without that setting. The web client reads the same field, so the bridge now writes only the settings of each new poll to the log (`Zalo poll settings`) to find out. |
 | Done | Vote | Beeper to Zalo | Known | Confirmed in a real group, in a poll from Zalo and in one from Beeper. The bridge reads the poll again to check each vote. Withdrawing a vote was reported working on 24 December 2026. |
 | Done | Create a poll | Beeper to Zalo | Known | Confirmed in a real group with a multiple-choice poll. It was created once, appeared once in Beeper, and voting in it worked. |
+| Needs live check | Poll settings | Beeper to Zalo | Known | `!zalo poll` in a group chooses the settings for the next poll from Beeper: anonymous, results hidden until you vote, others may add options, a deadline, and a pin. The fields come from the web client's code. The bridge reads the poll back and reports a setting that Zalo did not take over. When a deadline passes, the poll ends in Beeper. Still to confirm: each setting in a real group, the pin request, and how the poll looks in Beeper. |
 | Open | Close a poll, add an option | Beeper to Zalo | Known | The Zalo requests are known. The bridge framework does not pass on the end of a poll, and Beeper has no way to add an option. |
 
 ## 4. Later

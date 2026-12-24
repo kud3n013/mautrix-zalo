@@ -51,11 +51,12 @@ func TestParseLivePoll(t *testing.T) {
 func TestParsePollDetail(t *testing.T) {
 	poll, err := ParsePollDetail(json.RawMessage(`{"poll_id":9007199254740993,"group_id":42,"creator":9007199254740995,"question":"Q",
  "options":[{"option_id":9007199254740997,"content":" A ","votes":2,"voted":true,"voters":["3003",9007199254740999]},{"option_id":"2","content":"B","votes":0,"voters":[]}],
- "joined":true,"closed":0,"allow_multi_choices":1,"is_anonymous":false,"is_hide_vote_preview":"0","expired_time":1700000000000,"num_vote":2}`))
+ "joined":true,"closed":0,"allow_multi_choices":1,"is_anonymous":false,"is_hide_vote_preview":"0","expired_time":1700000000000,"num_vote":2,"allow_add_new_option":null,"poll_type":0,"9x":1}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := PollDetail{ID: "9007199254740993", GroupID: "42", Creator: "9007199254740995", Question: "Q", Joined: true, MultiChoice: true, ExpiresMillis: 1700000000000, VoterCount: 2,
+		MissingFlags: []string{"allow_add_new_option"}, OtherFields: []string{"poll_type"},
 		Options: []PollOption{{ID: "9007199254740997", Text: "A", Votes: 2, Voted: true, Voters: []string{"3003", "9007199254740999"}}, {ID: "2", Text: "B", Voters: []string{}}}}
 	if !reflect.DeepEqual(poll, want) {
 		t.Fatalf("got %+v", poll)

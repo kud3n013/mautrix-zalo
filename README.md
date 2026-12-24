@@ -274,6 +274,9 @@ Send commands to the bot's chat. Commands also work inside a bridged chat. The p
 | `!zalo seen reset <chat name>` | Makes one chat follow the general setting again | |
 | `!zalo seen off all` | Hides both in all chats that don't have their own setting | |
 | `!zalo seen on all` | Shows them again | |
+| `!zalo poll <settings>` | Chooses Zalo's settings for the next poll that you create in this group. Send it in the group. See [Polls](#polls) | |
+| `!zalo poll` | Shows the chosen settings | |
+| `!zalo poll reset` | Forgets them | |
 | `!zalo repair-media` | Checks an old notice about a missing attachment. Send it as a reply to that notice | |
 | `!zalo repair-media apply` | Tries to replace that notice with the attachment. Send it as a reply too | |
 
@@ -314,11 +317,33 @@ Polls work only in groups, and they need the realtime connection. Showing a poll
 
 - **Seeing a poll:** A new Zalo poll appears in Beeper as a poll. An older one appears when something next happens to it. While the poll is on screen, Beeper asks the bridge for the results about once a minute, so a vote can take that long to show.
 - **Voting:** You can vote, change your vote and withdraw it. If a poll hides its results until you vote, Beeper hides them too, and Zalo doesn't let you change that vote.
-- **Creating a poll:** In Beeper Desktop, click **+** next to the message box and choose **Create Poll**. You can allow one choice, or any number of choices. Zalo needs 2 to 30 different options of up to 120 characters, and a question of up to 200. The bridge refuses anything else and gives a reason. Members can't add options to a poll that you create in Beeper.
-- **Only in Zalo:** adding options, setting a deadline and closing a poll.
+- **Creating a poll:** In Beeper Desktop, click **+** next to the message box and choose **Create Poll**. You can allow one choice, or any number of choices. Zalo needs 2 to 30 different options of up to 120 characters, and a question of up to 200. The bridge refuses anything else and gives a reason. For Zalo's other settings, see [below](#poll-settings).
+- **Only in Zalo:** adding an option yourself, and closing a poll.
+- **Deadline:** when it passes, the poll also ends in Beeper.
 - **Anonymous polls:** Beeper shows only the totals. History from your phone can still contain lines about who voted.
 - **If Zalo does not confirm** a vote or a new poll, Beeper shows an error, and the bridge does not send it again. Look in Zalo before you repeat it.
 - A poll that the bridge can't read is shown as text. History from your phone also shows polls as text. Polls that are already in Beeper as text do not change.
+
+#### Poll settings
+
+Beeper's poll window has only one of Zalo's settings, multiple choice. Choose the others with a command **before** you create the poll. They are built, but not checked in a real group yet.
+
+1. In the group, send `!zalo poll` with the settings you want, for example `!zalo poll anonymous 2h`. The bot repeats what the poll will be. The group in Zalo doesn't see this.
+2. Create the poll in Beeper as usual, within an hour.
+
+| Word | What it does |
+| --- | --- |
+| `anonymous` | People can't see who voted |
+| `hide-results` | People see the results only after they vote. They can't change their vote then |
+| `add-options` | Others can add options. Zalo doesn't allow this together with `hide-results` |
+| `pin` | Pins the poll in the group. Zalo may allow only admins to do this |
+| `30m`, `2h`, `3d`, `1d12h` | Voting ends that long after you create the poll |
+
+- What you leave out is off. A new command replaces the one before it.
+- The settings are for one poll in that group. The one after it is an ordinary poll again.
+- After an hour, the bridge refuses to create a poll there until you send the settings again or send `!zalo poll reset`. This way, a poll that you wanted to be anonymous never goes out with visible voters.
+- The bridge reads the new poll from Zalo. If a setting is missing there, or can't be checked, the bot tells you in the chat, usually within seconds.
+- If Zalo does not confirm the new poll, the settings are used up. Choose them again before you create another one.
 
 ### Deleting messages
 

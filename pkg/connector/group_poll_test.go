@@ -45,6 +45,7 @@ type fakePoll struct {
 	Multi     bool          `json:"allow_multi_choices"`
 	Anonymous bool          `json:"is_anonymous"`
 	Hide      bool          `json:"is_hide_vote_preview"`
+	Add       bool          `json:"allow_add_new_option"`
 	Expires   int64         `json:"expired_time"`
 	Count     int           `json:"num_vote"`
 }
@@ -99,6 +100,11 @@ type pollBridge struct {
 	before func(path string) (string, error)
 	after  bool
 	next   int64
+	// ignore is what this Zalo does to a new poll instead of what was asked.
+	ignore func(*fakePoll)
+	// pins has the pinned items of the group.
+	pins     []map[string]any
+	pinLimit int
 }
 
 func newPollBridge(t *testing.T, polls ...*fakePoll) *pollBridge {
@@ -109,6 +115,9 @@ func newPollBridge(t *testing.T, polls ...*fakePoll) *pollBridge {
 	s := outboundSession()
 	s.meta.ServiceMap.GroupPoll = []string{"https://poll.chat.zalo.me"}
 	s.do = func(_ context.Context, r netpolicy.Request) (netpolicy.Response, error) {
+		if strings.Contains(r.URL, "/api/board/") {
+			return b.board(s, r)
+		}
 		if !strings.Contains(r.URL, "/api/poll/") {
 			return netpolicy.Response{StatusCode: 500}, nil // Profiles of new senders.
 		}
@@ -140,9 +149,14 @@ func (b *pollBridge) handle(path string, params map[string]any) string {
 	switch path {
 	case "/api/poll/create":
 		b.next++
-		p := &fakePoll{ID: b.next, Group: params["group_id"].(string), Creator: "9999", Question: params["question"].(string), Multi: params["allow_multi_choices"].(bool)}
+		p := &fakePoll{ID: b.next, Group: params["group_id"].(string), Creator: "9999", Question: params["question"].(string), Multi: params["allow_multi_choices"].(bool),
+			Anonymous: params["is_anonymous"].(bool), Hide: params["is_hide_vote_preview"].(bool), Add: params["allow_add_new_option"].(bool)}
+		p.Expires, _ = params["expired_time"].(json.Number).Int64()
 		for i, text := range params["options"].([]any) {
 			p.Options = append(p.Options, &fakeOption{ID: 9007199254741001 + int64(i), Text: text.(string)})
+		}
+		if b.ignore != nil {
+			b.ignore(p)
 		}
 		b.polls[fmt.Sprint(p.ID)] = p
 		return fmt.Sprintf(`{"error_code":0,"data":{"poll_id":%d}}`, p.ID)

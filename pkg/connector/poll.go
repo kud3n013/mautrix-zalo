@@ -116,6 +116,7 @@ func (c *ZaloClient) startPoller() {
 			go c.streamLoop(ctx, wake, gate)
 		}
 		go c.runDelivery(ctx, wake, gate)
+		go c.runPolls(ctx)
 	}
 	interval := 30 * time.Second
 	if c.connector != nil && c.connector.Config.PollIntervalSeconds >= 5 {

@@ -4,6 +4,7 @@ package zalolib
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -118,9 +119,27 @@ type PollDetail struct {
 	MultiChoice   bool
 	Anonymous     bool
 	HidePreview   bool // Results are hidden until this account has voted.
+	AddOptions    bool // Others may add options.
 	ExpiresMillis int64
 	VoterCount    int // 0 if the server did not send it.
+	// MissingFlags has the settings that the server did not send, and
+	// OtherFields the names of fields that the bridge doesn't know.
+	MissingFlags, OtherFields []string
 }
+
+// The settings of a poll that people choose when they create it.
+const (
+	PollFieldMultiChoice = "allow_multi_choices"
+	PollFieldAnonymous   = "is_anonymous"
+	PollFieldHidePreview = "is_hide_vote_preview"
+	PollFieldAddOptions  = "allow_add_new_option"
+)
+
+var (
+	pollFlagFields  = []string{PollFieldMultiChoice, PollFieldAnonymous, PollFieldHidePreview, PollFieldAddOptions, "joined", "closed"}
+	pollOtherFields = []string{"poll_id", "group_id", "creator", "question", "options", "expired_time", "num_vote"}
+	pollFieldName   = regexp.MustCompile(`^[A-Za-z_]{1,40}$`)
+)
 
 // Over reports whether voting has ended.
 func (p PollDetail) Over(now time.Time) bool {
@@ -188,15 +207,27 @@ func ParsePollDetail(raw json.RawMessage) (PollDetail, error) {
 		Question:      strings.TrimSpace(wireString(obj, "question")),
 		Joined:        wireBool(obj["joined"]),
 		Closed:        wireBool(obj["closed"]),
-		MultiChoice:   wireBool(obj["allow_multi_choices"]),
-		Anonymous:     wireBool(obj["is_anonymous"]),
-		HidePreview:   wireBool(obj["is_hide_vote_preview"]),
+		MultiChoice:   wireBool(obj[PollFieldMultiChoice]),
+		Anonymous:     wireBool(obj[PollFieldAnonymous]),
+		HidePreview:   wireBool(obj[PollFieldHidePreview]),
+		AddOptions:    wireBool(obj[PollFieldAddOptions]),
 		ExpiresMillis: wireTimestamp(obj["expired_time"]),
 		VoterCount:    wireCount(obj["num_vote"]),
 	}
 	if poll.ID == "" || poll.Creator == "" || poll.Question == "" {
 		return PollDetail{}, invalidf("poll detail is incomplete")
 	}
+	for _, field := range pollFlagFields {
+		if raw, ok := obj[field]; !ok || string(raw) == "null" {
+			poll.MissingFlags = append(poll.MissingFlags, field)
+		}
+	}
+	for field := range obj {
+		if !slices.Contains(pollFlagFields, field) && !slices.Contains(pollOtherFields, field) && pollFieldName.MatchString(field) {
+			poll.OtherFields = append(poll.OtherFields, field)
+		}
+	}
+	slices.Sort(poll.OtherFields)
 	items, err := rawArray(obj["options"])
 	if err != nil {
 		return PollDetail{}, err

@@ -44,8 +44,9 @@ Everything is in the bridge's SQLite database. The Zalo session is there too, in
 | `zalo_outbox` | Messages from Beeper on their way to Zalo |
 | `zalo_message_alias` | Which client ID and server ID belong to the same message |
 | `zalo_recall` | Messages that were recalled or deleted |
-| `zalo_poll` | Which Beeper message shows a poll, the order of its options, and which answer belongs to which Zalo option |
-| `zalo_poll_send` | Polls created in Beeper, so that none is created twice |
+| `zalo_poll` | Which Beeper message shows a poll, the order of its options, which answer belongs to which Zalo option, and the deadline |
+| `zalo_poll_send` | Polls created in Beeper, so that none is created twice. Also their settings, until the bridge has checked them in Zalo |
+| `zalo_poll_settings` | For each group, the settings from the `poll` command that wait for the next poll |
 | `zalo_seen_choice` | For each chat, what the `seen` command chose, up to where you read while it was hidden, and since when it is shown again. A chat without a choice has a row too once you read something there while it was hidden |
 | `zalo_seen_general` | For each login, what `seen off all` or `seen on all` chose, and since when seen is shown again |
 | `zalo_phone_history` | Imported history. It stays after the import |

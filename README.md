@@ -311,7 +311,7 @@ These are marked "partly checked" [above](#what-works): they are built, but some
 
 ### Polls
 
-Polls work only in groups, and they need the realtime connection. Showing a poll, voting, creating a poll, an option added later in Zalo and a poll closed in Zalo have worked in a real group. Polls that hide their results are not checked yet.
+Polls work only in groups, and they need the realtime connection. Showing a poll, voting, creating a poll, an option added later in Zalo, a poll closed in Zalo and hidden results have worked in a real group.
 
 - **Seeing a poll:** A new Zalo poll appears in Beeper as a poll. An older one appears when something next happens to it. While the poll is on screen, Beeper asks the bridge for the results about once a minute, so a vote can take that long to show.
 - **Voting:** You can vote, change your vote and withdraw it. If a poll hides its results until you vote, Beeper hides them too, and Zalo doesn't let you change that vote.
@@ -324,7 +324,7 @@ Polls work only in groups, and they need the realtime connection. Showing a poll
 
 #### Poll settings
 
-Beeper's poll window has only one of Zalo's settings, multiple choice. Choose the others with a command **before** you create the poll. They are built, but not checked in a real group yet.
+Beeper's poll window has only one of Zalo's settings, multiple choice. Choose the others with a command **before** you create the poll. All of them have worked in a real group, except `pin`, which is not confirmed yet.
 
 1. In the group, send `!zalo poll` with the settings you want, for example `!zalo poll anonymous 2h`. The bot repeats what the poll will be. The group in Zalo doesn't see this.
 2. Create the poll in Beeper as usual, within an hour.
@@ -335,7 +335,7 @@ Beeper's poll window has only one of Zalo's settings, multiple choice. Choose th
 | `hide-results` | People see the results only after they vote. They can't change their vote then |
 | `add-options` | Others can add options. Zalo doesn't allow this together with `hide-results` |
 | `pin` | Pins the poll in the group. Zalo may allow only admins to do this |
-| `30m`, `2h`, `3d`, `1d12h` | Voting ends that long after you create the poll |
+| `30m`, `2h`, `3d`, `1d12h` | Voting ends that long after you create the poll, at the next full minute |
 
 - What you leave out is off. A new command replaces the one before it.
 - The settings are for one poll in that group. The one after it is an ordinary poll again.

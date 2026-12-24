@@ -290,7 +290,12 @@ func (s *deliveryStore) takePollSettings(ctx context.Context, login, chat string
 		return pollSettings{}, errPollSettingsOld
 	}
 	if settings.Minutes > 0 {
-		settings.Expires = now.Add(time.Duration(settings.Minutes) * time.Minute).UnixMilli()
+		// Zalo cuts off the seconds. Round up, so that nobody gets less time.
+		end := now.Add(time.Duration(settings.Minutes) * time.Minute)
+		if full := end.Truncate(time.Minute); full.Before(end) {
+			end = full.Add(time.Minute)
+		}
+		settings.Expires = end.UnixMilli()
 	}
 	return settings, s.savePollSettings(ctx, login, chat, pollSettings{})
 }

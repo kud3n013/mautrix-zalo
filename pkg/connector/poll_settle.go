@@ -32,6 +32,9 @@ const (
 	pollTopicType = "3"
 	// pinNotAllowed is NOT_ALLOW in the web client's list of pin errors.
 	pinNotAllowed = 166
+	// pinListUnchanged is UP_TO_DATE there: the group's pins still have the
+	// version of the request.
+	pinListUnchanged = 265
 	// defaultGroupBoardHost is for sessions stored before the bridge kept the
 	// host of the pin service.
 	defaultGroupBoardHost = "https://groupboard-wpa.chat.zalo.me"
@@ -59,7 +62,10 @@ func (s *liveSession) pinned(ctx context.Context, group, pollID string) (found, 
 	imei := s.meta.IMEI
 	s.mu.RUnlock()
 	data, err := s.boardRequest(ctx, "/api/board/pin/list", map[string]any{"groupId": group, "boardVersion": 0, "imei": imei})
-	if err != nil {
+	if refused := (pollRefused{}); errors.As(err, &refused) && refused.code == pinListUnchanged {
+		// Version 0 is a group that never had a pin.
+		return false, false, nil
+	} else if err != nil {
 		return false, false, err
 	}
 	items := mapSlice(data["items"])

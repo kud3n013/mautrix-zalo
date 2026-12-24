@@ -41,7 +41,7 @@ Summary of what has been seen. The [roadmap](../ROADMAP.md) has the full status.
 | Mentions | From Beeper: reported working in a test group on 22 December 2026. From Zalo: in a text and in a reply | One from Beeper in a text reply |
 | Recalls | Your own messages, both directions. By the other person in a direct chat and in a group | A refusal |
 | Deletions | One, only for this account, in a group | For everyone, by a group admin |
-| Polls | Poll messages in groups, reading a poll, votes, one poll created in Beeper, results in Beeper, an added option, a poll closed in Zalo, and an anonymous one | A poll control, one with hidden results, any setting of a poll created in Beeper, and a pin |
+| Polls | Poll messages in groups, reading a poll, votes, one poll created in Beeper, results in Beeper, an added option, a poll closed in Zalo, an anonymous one, one with hidden results, and the settings of a poll created in Beeper | A poll control and a pin |
 | Calls | A direct video call that was answered, a voice call that was cancelled, and group calls that were missed, answered and declined | A direct call that was declined |
 
 ## Evidence used
@@ -317,7 +317,7 @@ The detail has `question`, `creator`, `group_id`, `options[]` with `option_id`, 
 | `is_anonymous` | boolean | Participants can't see any voters | `anonymous` |
 | `is_hide_vote_preview` | boolean | Participants see the results only after they vote | `hide-results` |
 | `allow_add_new_option` | boolean | Others may add options | `add-options` |
-| `expired_time` | integer | Absolute time in milliseconds, 0 for none. The web client requires a future time | A duration |
+| `expired_time` | integer | Absolute time in milliseconds, 0 for none. The web client requires a future time. Zalo cuts it to the full minute, so the bridge rounds up | A duration |
 | `pinAct` | boolean | Pin the poll. The web client also pins it with a second request | `pin`, second request only |
 
 - The defaults of the bridge are false and 0. The web client starts with multiple choice and added options on.
@@ -332,7 +332,7 @@ A pin uses the `group_board` host from the service map, or `https://groupboard-w
 | `GET /api/board/pin/list` | `groupId`, `boardVersion` 0, `imei` | 12001 |
 | `GET /api/board/pinv2` | `grid` (the group without the `g`), `topicId` (the poll), `type` 3 | 12004 |
 
-The list has `items[]` with `id` and `type`, and `pinLimit`. The web client counts the items itself before it pins. Error 166 means that this account may not pin. An older request, `/api/board/pin` (12144), takes the same payload. The web client chooses between them with a server setting that the bridge does not read. The pin requests have not been used with a real group.
+The list has `items[]` with `id` and `type`, and `pinLimit`. If the group has never had a pin, the list answers with error 265 instead, which the web client calls `UP_TO_DATE`: its version is still the 0 of the request. The web client counts the items itself before it pins. Error 166 means that this account may not pin. An older request, `/api/board/pin` (12144), takes the same payload. The web client chooses between them with a server setting that the bridge does not read. The list was read in a real group on 24 December 2026. The pin itself has not been confirmed.
 
 The web client also has `option/add` (12083), `share` (12085) and `end` (12089). The bridge does not use them.
 

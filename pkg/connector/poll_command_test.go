@@ -200,7 +200,7 @@ func TestPollSettingsAreSent(t *testing.T) {
 			got := requests[0][tc.field]
 			if tc.command == "2h" {
 				ms, _ := got.(json.Number).Int64()
-				if at := time.UnixMilli(ms).Add(-2 * time.Hour); at.Before(start.Add(-time.Millisecond)) || at.After(end) {
+				if at := time.UnixMilli(ms).Add(-2 * time.Hour); at.Before(start.Add(-time.Millisecond)) || at.After(end.Add(time.Minute)) || ms%60000 != 0 {
 					t.Fatal("wrong deadline ", got)
 				}
 			} else if got != true {
@@ -522,6 +522,25 @@ func TestDeadlineEndsPoll(t *testing.T) {
 	}
 }
 
+func TestDeadlineIsAFullMinute(t *testing.T) {
+	b := newPollBridge(t)
+	s := b.connector.delivery
+	for now, want := range map[string]string{
+		"2026-12-24T18:25:41.5Z": "2026-12-24T18:31:00Z",
+		"2026-12-24T18:25:00Z":   "2026-12-24T18:30:00Z",
+	} {
+		at, _ := time.Parse(time.RFC3339, now)
+		end, _ := time.Parse(time.RFC3339, want)
+		if err := s.savePollSettings(t.Context(), "2", "g42", pollSettings{Minutes: 5}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.takePollSettings(t.Context(), "2", "g42", at)
+		if err != nil || got.Expires != end.UnixMilli() {
+			t.Fatal(now, time.UnixMilli(got.Expires).UTC(), err)
+		}
+	}
+}
+
 func TestPinPoll(t *testing.T) {
 	other := func(id int) map[string]any { return map[string]any{"id": fmt.Sprint(id), "type": 3} }
 	refuse := func(reply string) func(string) (string, error) {
@@ -532,17 +551,33 @@ func TestPinPoll(t *testing.T) {
 			return "", nil
 		}
 	}
+	// A group that never had a pin answers the list with 265 instead of data.
+	firstPin := func(reply string) func(string) (string, error) {
+		tried := false
+		return func(path string) (string, error) {
+			switch {
+			case path == "/api/board/pinv2":
+				tried = true
+				return reply, nil
+			case path == "/api/board/pin/list" && (!tried || reply != ""):
+				return `{"error_code":265}`, nil
+			}
+			return "", nil
+		}
+	}
 	for name, tc := range map[string]struct {
 		pins   []map[string]any
 		before func(string) (string, error)
 		tries  int
 		notice string
 	}{
-		"pinned":      {[]map[string]any{other(1)}, nil, 1, ""},
-		"full":        {[]map[string]any{other(1), other(2), other(3)}, nil, 0, "as many pins as Zalo allows"},
-		"not allowed": {nil, refuse(`{"error_code":166}`), 1, "doesn't let you pin"},
-		"other error": {nil, refuse(`{"error_code":258}`), 1, "Zalo error 258"},
-		"ignored":     {nil, refuse(`{"error_code":0,"data":{}}`), 1, "the poll is not pinned."},
+		"pinned":            {[]map[string]any{other(1)}, nil, 1, ""},
+		"full":              {[]map[string]any{other(1), other(2), other(3)}, nil, 0, "as many pins as Zalo allows"},
+		"not allowed":       {nil, refuse(`{"error_code":166}`), 1, "doesn't let you pin"},
+		"other error":       {nil, refuse(`{"error_code":258}`), 1, "Zalo error 258"},
+		"ignored":           {nil, refuse(`{"error_code":0,"data":{}}`), 1, "the poll is not pinned."},
+		"first pin":         {nil, firstPin(""), 1, ""},
+		"first pin ignored": {nil, firstPin(`{"error_code":0,"data":{}}`), 1, "the poll is not pinned."},
 		"no list": {nil, func(path string) (string, error) {
 			return "", map[bool]error{true: context.DeadlineExceeded}[path == "/api/board/pin/list"]
 		}, 0, "couldn't confirm"},

@@ -395,6 +395,39 @@ func TestHistoryBackfillUsesEncryptedRoomUploadsInBothDirections(t *testing.T) {
 	}
 }
 
+// The queue can reach a room before the forward backfill has filled it. That
+// page must not end the chat's import while older messages are stored.
+func TestQueuedBackfillOfEmptyRoomKeepsOlderHistory(t *testing.T) {
+	ctx := t.Context()
+	client, store, _ := newTestHistoryClient(t)
+	msgs := historyMsgs(5)
+	if _, err := store.Insert(ctx, client.loginID(), msgs); err != nil {
+		t.Fatal(err)
+	}
+	portal := &bridgev2.Portal{Portal: &database.Portal{PortalKey: networkid.PortalKey{ID: networkid.PortalID(msgs[0].ThreadID), Receiver: "9999"}}}
+	params := bridgev2.FetchMessagesParams{Portal: portal, Count: 2, Task: &database.BackfillTask{}}
+	seen := map[networkid.MessageID]bool{}
+	for page, want := range []struct {
+		count          int
+		more, markRead bool
+	}{{2, true, true}, {2, true, false}, {1, false, false}} {
+		resp, err := client.FetchMessages(ctx, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(resp.Messages) != want.count || resp.HasMore != want.more || resp.MarkRead != want.markRead || resp.Forward {
+			t.Fatalf("page %d: %d messages, more %v, read %v", page, len(resp.Messages), resp.HasMore, resp.MarkRead)
+		}
+		for _, msg := range resp.Messages {
+			seen[msg.ID] = true
+		}
+		params.Cursor = resp.Cursor
+	}
+	if len(seen) != len(msgs) {
+		t.Fatalf("got %d of %d messages", len(seen), len(msgs))
+	}
+}
+
 func TestPartialPhoneImportKeepsLastCompleteBoundary(t *testing.T) {
 	ctx := t.Context()
 	c, h, _ := newTestHistoryClient(t)

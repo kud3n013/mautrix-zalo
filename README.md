@@ -324,7 +324,7 @@ Polls work only in groups, and they need the realtime connection. Showing a poll
 
 #### Poll settings
 
-Beeper's poll window has only one of Zalo's settings, multiple choice. Choose the others with a command **before** you create the poll. All of them have worked in a real group, except `pin`, which is not confirmed yet.
+Beeper's poll window has only one of Zalo's settings, multiple choice. Choose the others with a command **before** you create the poll. All of them have worked in a real group.
 
 1. In the group, send `!zalo poll` with the settings you want, for example `!zalo poll anonymous 2h`. The bot repeats what the poll will be. The group in Zalo doesn't see this.
 2. Create the poll in Beeper as usual, within an hour.

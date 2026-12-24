@@ -41,7 +41,7 @@ Summary of what has been seen. The [roadmap](../ROADMAP.md) has the full status.
 | Mentions | From Beeper: reported working in a test group on 22 December 2026. From Zalo: in a text and in a reply | One from Beeper in a text reply |
 | Recalls | Your own messages, both directions. By the other person in a direct chat and in a group | A refusal |
 | Deletions | One, only for this account, in a group | For everyone, by a group admin |
-| Polls | Poll messages in groups, reading a poll, votes, one poll created in Beeper, results in Beeper, an added option, a poll closed in Zalo, an anonymous one, one with hidden results, and the settings of a poll created in Beeper | A poll control and a pin |
+| Polls | Poll messages in groups, reading a poll, votes, one poll created in Beeper, results in Beeper, an added option, a poll closed in Zalo, an anonymous one, one with hidden results, and the settings of a poll created in Beeper, including a pin | A poll control |
 | Calls | A direct video call that was answered, a voice call that was cancelled, and group calls that were missed, answered and declined | A direct call that was declined |
 
 ## Evidence used
@@ -332,7 +332,7 @@ A pin uses the `group_board` host from the service map, or `https://groupboard-w
 | `GET /api/board/pin/list` | `groupId`, `boardVersion` 0, `imei` | 12001 |
 | `GET /api/board/pinv2` | `grid` (the group without the `g`), `topicId` (the poll), `type` 3 | 12004 |
 
-The list has `items[]` with `id` and `type`, and `pinLimit`. If the group has never had a pin, the list answers with error 265 instead, which the web client calls `UP_TO_DATE`: its version is still the 0 of the request. The web client counts the items itself before it pins. Error 166 means that this account may not pin. An older request, `/api/board/pin` (12144), takes the same payload. The web client chooses between them with a server setting that the bridge does not read. The list was read in a real group on 24 December 2026. The pin itself has not been confirmed.
+The list has `items[]` with `id` and `type`, and `pinLimit`. If the group has never had a pin, the list answers with error 265 instead, which the web client calls `UP_TO_DATE`: its version is still the 0 of the request. The web client counts the items itself before it pins. Error 166 means that this account may not pin. An older request, `/api/board/pin` (12144), takes the same payload. The web client chooses between them with a server setting that the bridge does not read. A pin worked in a real group on 24 December 2026, the first one there. A full list and error 166 have not been seen.
 
 The web client also has `option/add` (12083), `share` (12085) and `end` (12089). The bridge does not use them.
 

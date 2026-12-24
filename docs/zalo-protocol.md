@@ -38,10 +38,10 @@ Summary of what has been seen. The [roadmap](../ROADMAP.md) has the full status.
 | Login, group directory | Yes | |
 | Replies | Both directions, in a group | A reply from Beeper in a direct chat |
 | Group members | The import, and the check of the group versions | A signal for one person who joins or leaves |
-| Mentions | From Beeper: reported working in a test group on 22 December 2026 | One that comes from Zalo, and one in a text reply |
-| Recalls | Your own messages, both directions. By the other person in a direct chat | By someone else in a group, or a refusal |
+| Mentions | From Beeper: reported working in a test group on 22 December 2026. From Zalo: in a text and in a reply | One from Beeper in a text reply |
+| Recalls | Your own messages, both directions. By the other person in a direct chat and in a group | A refusal |
 | Deletions | One, only for this account, in a group | For everyone, by a group admin |
-| Polls | Poll messages in groups, reading a poll, votes, one poll created in Beeper, and results in Beeper | A poll control, a closed poll, an anonymous one, one with hidden results, any setting of a poll created in Beeper, and a pin |
+| Polls | Poll messages in groups, reading a poll, votes, one poll created in Beeper, results in Beeper, an added option, a poll closed in Zalo, and an anonymous one | A poll control, one with hidden results, any setting of a poll created in Beeper, and a pin |
 | Calls | A direct video call that was answered, a voice call that was cancelled, and group calls that were missed, answered and declined | A direct call that was declined |
 
 ## Evidence used
@@ -191,7 +191,7 @@ Zalo shows a line in the chat when someone joins, so Beeper shows one too if a r
 
 ## Mentions
 
-Evidence: this section follows the web client's code. Mentions from Beeper were reported working in a test group. A mention that comes from Zalo has not been seen yet.
+Evidence: this section follows the web client's code. Mentions from Beeper were reported working in a test group. Mentions of this account from Zalo, in a text and in a reply, arrived on 24 December 2026.
 
 Only group messages have mentions. Beeper can mention only people who are in the Matrix room, so the room follows the group's member list (see [Group members](#group-members)).
 
@@ -233,7 +233,7 @@ Recall and delete are separate actions in Zalo. A recall (thu hồi) removes a m
 | Incoming item | `chat.undo` | `chat.delete`, `actionType` not 1 | `chat.delete`, `actionType` 1 |
 | In Beeper | removed, with the client's deleted marker | removed only for this account, without a marker | removed, with the client's deleted marker |
 | Sent by the bridge | yes, for your own messages | never | never |
-| Evidence | confirmed in a group, for your own messages | confirmed for one message in a group | not seen yet |
+| Evidence | confirmed in a group, for your own messages and for another person's | confirmed for one message in a group | not seen yet |
 
 `onlyMe` and `actionType` have opposite meanings for the value 1. The bridge never calls a delete endpoint, and a refused recall does not fall back to one: `onlyMe: 1` would hide the message here while the recipient keeps it.
 
@@ -470,7 +470,7 @@ Evidence: the web client's code. `ctdozlite` reads the same fields and several o
 
 ## Read receipts
 
-Evidence: `sendSeen`, `sendSeenV2` and `sendGroupSeenV2` in the web client. `ctdozlite` uses the same endpoints with fewer fields. Zalo accepted a real receipt in a direct chat on 23 December 2026. A group has not been checked.
+Evidence: `sendSeen`, `sendSeenV2` and `sendGroupSeenV2` in the web client. `ctdozlite` uses the same endpoints with fewer fields. Zalo accepted a real receipt in a direct chat on 23 December 2026. In a group, "seen" showed on 24 December 2026.
 
 | Chat | Command | Request |
 | --- | --- | --- |
@@ -494,7 +494,7 @@ Zalo treats "seen" as a position in the chat. In a direct chat on 24 December 20
 
 ## Typing
 
-Evidence: `sendIsTyping` and `_processRawMessages` in the web client, and `ctdozlite` for sending. Sending was reported working on 23 December 2026. Incoming signals were recognized in a direct chat on 24 December 2026. Groups have not been checked.
+Evidence: `sendIsTyping` and `_processRawMessages` in the web client, and `ctdozlite` for sending. Sending was reported working on 23 December 2026. Incoming signals were recognized in a direct chat on 24 December 2026. Both directions worked in a group on the same day.
 
 | Chat | Command | Request | Parameters |
 | --- | --- | --- | --- |

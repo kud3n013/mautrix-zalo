@@ -49,8 +49,6 @@ You run the bridge yourself, on your own computer or server. It signs in to Zalo
 
 ² Other people can see it. Turn it on with [`network.send_read_receipts` or `network.send_typing`](docs/configuration.md#options-you-can-change), and change it at any time with [`seen`](#hide-seen-and-typing).
 
-Incoming photos, files and voice notes in groups are not confirmed yet.
-
 ## Set up
 
 These steps are for Linux. They were written from the code of this repository and of `bbctl`. The build, merge and check steps were run. The steps that need a Beeper or Zalo account were not run again for this guide.
@@ -313,7 +311,7 @@ These are marked "partly checked" [above](#what-works): they are built, but some
 
 ### Polls
 
-Polls work only in groups, and they need the realtime connection. Showing a poll, voting and creating a poll have worked in a real group. Closed, anonymous and hidden polls are not checked yet.
+Polls work only in groups, and they need the realtime connection. Showing a poll, voting, creating a poll, an option added later in Zalo and a poll closed in Zalo have worked in a real group. Polls that hide their results are not checked yet.
 
 - **Seeing a poll:** A new Zalo poll appears in Beeper as a poll. An older one appears when something next happens to it. While the poll is on screen, Beeper asks the bridge for the results about once a minute, so a vote can take that long to show.
 - **Voting:** You can vote, change your vote and withdraw it. If a poll hides its results until you vote, Beeper hides them too, and Zalo doesn't let you change that vote.
@@ -374,7 +372,7 @@ Leaders of a Zalo community can hide the member list. Beeper then shows only the
 
 - One Beeper user and one Zalo login.
 - You can't start a group or send a location. End-to-end encrypted Zalo chats and call audio or video are not supported.
-- Files can be up to 100 MiB. Zalo shows a caption only on photos. For other files the caption follows as a separate text, and deleting the file in Beeper recalls both. This has worked in a direct chat. Groups are not checked yet.
+- Files can be up to 100 MiB. Zalo shows a caption only on photos. For other files the caption follows as a separate text, and deleting the file in Beeper recalls both. This has worked in a direct chat and in a group.
 - Files that Zalo no longer offers can't be recovered. You see a preview or a notice instead.
 - History can only contain what your phone sends. A message that arrives late from history can be missing in the middle of a chat. `!zalo sync-phone report` shows such gaps.
 - If the connection breaks at the wrong moment, the bridge can't tell whether Zalo received your message. Beeper then shows "Zalo delivery unconfirmed". Look in Zalo before you send it again. Beeper offers no **Retry** for it, because Zalo might have it already. If the bridge itself stopped at that moment, this can take a few minutes after it is back.

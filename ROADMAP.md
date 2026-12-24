@@ -11,7 +11,7 @@ An item is done when it passes the checks in the [development guide](docs/develo
 
 ## 1. Reliability
 
-- [ ] Measure lost and duplicate messages in both directions across a disconnect and restart, including repeated text, matching timestamps and interrupted uploads. The [test](docs/reliability-test.md) is ready but has not been run.
+- [ ] Measure lost and duplicate messages in both directions across a disconnect and restart, including repeated text, matching timestamps and interrupted uploads. The test was run on 24 December 2026 with [these results](docs/reliability-test.md#results): nothing was doubled or lost without a notice, but Beeper marks messages as failed that you send during an outage of about 3 minutes. Still open: matching timestamps, and comparing all labels in the other person's Zalo.
 - [ ] Check with `scripts/check_beeper_retry.py` whether Beeper recognizes a repeated request, and how its apps show an unconfirmed message. On 24 December 2026 Beeper recognized a request that was repeated at once, as the other person and as you. Still open: how long it remembers, and the unconfirmed message. The fixes for doubles and for silent losses after a restart rely on this.
 - [ ] Take inventory of old attachments that arrived as notices. Separate expired links from failures that can be retried, then repair the recoverable ones.
 - [ ] Check imported history in Beeper on mobile.

@@ -1,12 +1,13 @@
 # Reliability test
 
-This test measures whether messages are lost, late or doubled when the bridge loses its connection or restarts. It has not been run yet.
+This test measures whether messages are lost, late or doubled when the bridge loses its connection or restarts. It was run once, with [these results](#results).
 
 - [What you need](#what-you-need)
 - [Labels](#labels)
 - [Steps](#steps)
 - [Check the result](#check-the-result)
 - [What counts as a pass](#what-counts-as-a-pass)
+- [Results](#results)
 - [What the test can't show](#what-the-test-cant-show)
 - [What the offline tests show](#what-the-offline-tests-show)
 
@@ -95,6 +96,8 @@ sudo ./cut_network.sh 90 "$(systemctl --user show -p ControlGroup --value mautri
 
 If `7b1` was already bridged before the cut, the step showed nothing. Repeat it as step 8.
 
+After the cut the upload starts from the beginning. At 0.5 MB per second, 90 MB take several minutes. The texts wait behind the file.
+
 ## Check the result
 
 The checker opens the database read-only, and prints only labels, counts and times. Give it the exact name of the chat and the time of the first message. For one step:
@@ -136,6 +139,23 @@ The last line and the exit code say whether anything is lost, doubled or waiting
 | 7 | The file opens for the other person, has its full size, and comes before the three texts |
 
 Write down the numbers of every step, also of the failed ones, and messages that are out of order. Order alone does not fail the test. Tick the item in the [roadmap](../ROADMAP.md) only with these results.
+
+## Results
+
+**24 December 2026**, commit `b4db8cf`, direct chat. The cut in steps 2 and 3 and the stop in steps 5 and 6 lasted 3 minutes instead of the planned times, because the second account was on a slow tablet.
+
+| Step | Zalo to Beeper | Beeper to Zalo |
+| --- | --- | --- |
+| 1 Baseline | 7 of 7, at most 1 second | 5 of 5, at most 1 second |
+| 2 Cut | 10 of 10 | 3 of 3 before the cut. 7 during the cut were marked as failed |
+| 3 Same text | 5 of 5 | 5 during the cut were marked as failed |
+| 4 Restart | 10 of 10, at most 20 seconds | 10 of 10 |
+| 5 and 6 Stopped | 10 of 10 | 5 were marked as failed |
+| 7 Upload | | 4 of 4. The cut came after 20 MB. The file arrived about 5 minutes after the connection was back, before the texts |
+
+- **Nothing was lost without a notice, and nothing was doubled** in the bridge's database.
+- **Beeper's server gives up on messages during a long outage.** All 17 messages from Beeper that were sent during the 3-minute outages got the status `m.bridge_unavailable`, "The bridge didn't respond in time", at the moment when the bridge reconnected. The bridge never received them. It made no difference whether the network was cut or the bridge was stopped. The messages sent during the short restart in step 4 arrived. The time limit is not known. One failed message was sent again with **Retry** and arrived once.
+- **Not covered:** messages in the same millisecond, because the five messages of step 5 were sent about 5 seconds apart. The labels in the other person's Zalo were not compared one by one; only the file was looked up there.
 
 ## What the test can't show
 
@@ -180,6 +200,8 @@ python3 scripts/check_beeper_retry.py DATA/config.yaml DATA/sh-zalo.db --chat "N
 | --- | --- |
 | `Beeper recognized the repeated requests` | A quick retry makes no double. Run the printed `--repeat` line after an hour, after a day and after a restart of the bridge, to see how long that holds |
 | `Beeper did not recognize a repeated request` | A lost answer still leads to a double |
+
+On 24 December 2026 Beeper recognized a request that was repeated at once, both ways. How long it remembers is not known yet.
 
 Also look at the chat in Beeper: the line must be there once, and "second attempt" must not appear.
 

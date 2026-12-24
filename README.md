@@ -380,6 +380,8 @@ When all is well, the line for `sh-zalo` shows `RUNNING` and `remote: CONNECTED`
 
 `CONNECTED` describes the moment when the bridge connected. If Zalo stops answering later, the state stays the same and only the log shows the errors. The [configuration guide](docs/configuration.md#bridge-states) has more states.
 
+**"The bridge didn't respond in time"** in Beeper means that you sent the message while the bridge was away for longer. It was not sent to Zalo. Once the bridge is connected again, use **Retry** on the message. Messages from Zalo arrive by themselves.
+
 The log is `./logs/bridge.log` in the data folder. It has one JSON record per line. It can contain account and chat IDs, so don't share it without checking it.
 
 | Problem | Likely cause and solution |

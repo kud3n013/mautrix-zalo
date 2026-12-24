@@ -85,13 +85,15 @@ There are two sources. Both write to `zalo_inbox`.
 
 After that the chat goes on without the message. It is still tried every 5 minutes, and then appears late. Phone history leaves out messages that are still waiting here. A read position from Zalo for a message that is not in Beeper yet is not kept.
 
-**Repeated attempts.** Beeper can have a message although its answer was lost. Every attempt for the same message therefore uses the same transaction ID, a hash of the room, login, chat, message and part. A server that follows the Matrix specification then returns the first event. Whether Beeper's server does this is [not confirmed yet](reliability-test.md#check-repeated-requests-to-beeper). Reactions, edits and removals have no such ID.
+**Repeated attempts.** Beeper can have a message although its answer was lost. Every attempt for the same message therefore uses the same transaction ID, a hash of the room, login, chat, message and part. A server that follows the Matrix specification then returns the first event. Beeper's server does this for a request that is repeated at once. How long it remembers is [not known yet](reliability-test.md#check-repeated-requests-to-beeper). Reactions, edits and removals have no such ID.
 
 **Reconnecting.** The websocket retries after 1 second, then waits longer each time, up to 30 seconds. It sends a ping every 15 seconds. If the stream stops as a whole, it starts again after 1 second to 1 minute.
 
 ## Sending messages
 
 Each message from Beeper is saved in `zalo_outbox` before it is sent, with its Matrix event ID and a new client ID. The final text, its mentions and its quote are saved too, so a retry sends the same message.
+
+This starts when the bridge receives the message. If the bridge is away for minutes, Beeper's server marks the messages from that time as failed and never passes them on. See the [test results](reliability-test.md#results).
 
 | State | Meaning | Next |
 | --- | --- | --- |

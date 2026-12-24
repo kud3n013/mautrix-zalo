@@ -12,7 +12,7 @@ This guide is for people who build, test or change the bridge. Setup and use are
 
 ## Requirements
 
-- Go 1.26 or newer. The checks on GitHub use 1.26 and 1.27.
+- Go 1.27 or newer. Go 1.26 also works, but only with `GOEXPERIMENT=jsonv2` in the environment, because mautrix-go imports `encoding/json/v2`. The checks on GitHub use both versions.
 - A C compiler, because the bridge uses `mattn/go-sqlite3`. `CGO_ENABLED=0` cannot build the program.
 - Python 3 for the packaging checks. They use only the standard library.
 - Optional: `ffmpeg` and `ffprobe`, to send native videos and voice notes.

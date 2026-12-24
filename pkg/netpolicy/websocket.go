@@ -128,6 +128,11 @@ func (p Policy) DialWebSocket(ctx context.Context, rawURL string, headers map[st
 		if ctxErr := hctx.Err(); ctxErr != nil {
 			return nil, fmt.Errorf("websocket handshake: %w (%v)", ctxErr, err)
 		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			// The socket deadline is hctx's own deadline, and its timer can fire
+			// just before the context's.
+			return nil, fmt.Errorf("websocket handshake: %w (%v)", context.DeadlineExceeded, err)
+		}
 		return nil, fmt.Errorf("websocket handshake: %w", err)
 	}
 	if dl, ok := hctx.Deadline(); ok {

@@ -59,7 +59,7 @@ These steps are for Linux. They were written from the code of this repository an
 
 - A Beeper account, and Zalo on a phone that is online.
 - [`bbctl`](https://github.com/beeper/bridge-manager#usage), Beeper's tool for self-hosted bridges.
-- Git, Python 3, Go 1.26 or newer, and a C compiler such as `gcc`.
+- Git, Python 3, Go 1.27 or newer, and a C compiler such as `gcc`. Go 1.26 also works if you run `export GOEXPERIMENT=jsonv2` before you build.
 - Optional: `ffmpeg` and `ffprobe`. Without them, videos and voice notes from Beeper are sent as ordinary files.
 
 You don't need a public address or an open port. The bridge makes all connections itself.

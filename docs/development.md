@@ -88,6 +88,7 @@ GitHub also runs `gofmt -l .` (it must print nothing), the build, `python3 -m co
 - They read both files in `config/`, merge them in a temporary file, and check the result with `scripts/check_beeper_config.py`.
 - They check the syntax of `build.sh` and `docker-run.sh`, and that `build.sh` stops without a `go.mod`.
 - They check that the README and this guide still contain certain commands and warnings.
+- They run the [reliability checker](reliability-test.md) on invented databases.
 - They do not build the bridge and do not contact Beeper or Zalo.
 
 ### What the Go tests cover
@@ -95,6 +96,12 @@ GitHub also runs `gofmt -l .` (it must print nothing), the build, `python3 -m co
 The tests work offline. They cover repeated texts, equal timestamps, pages that are saved only in part, reconnects, lost confirmations, encrypted Matrix media and edits of old messages.
 
 `pkg/connector/probe_live_test.go` is different. It uses a real session from a bridge database, and is skipped unless `ZALO_PROBE_DB` is set.
+
+A skipped test that says `KNOWN GAP` reproduces a fault that is not fixed yet. To list them:
+
+```bash
+go test ./pkg/connector -run 'OrderAfter|LostBeeper|InterruptedByRestart' -v
+```
 
 ## Rules for the code
 
@@ -120,6 +127,8 @@ Only use an account and chats where you have permission to test. A second Androi
 6. Send numbered messages in one direct chat and one group. Compare both apps, including messages from your own phone and messages sent while the bridge was stopped.
 7. Look at attachments in the app of the person who receives them before you say that a format works.
 8. Use `sync-phone here` and `sync-phone report` before you import more.
+
+To measure lost and duplicate messages across a disconnect and a restart, follow the [reliability test](reliability-test.md).
 
 To turn off the realtime connection, restart without `ZALO_CHAT_STREAM`. Saved work stays.
 

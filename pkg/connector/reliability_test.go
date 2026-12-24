@@ -157,7 +157,8 @@ func TestOrderAfterOneFailedBeeperSend(t *testing.T) {
 
 // Beeper has the message, but the bridge never learns that: the connection
 // broke for longer than the framework's own retries, or the bridge stopped
-// before it saved the event ID.
+// before it saved the event ID. TestRetryRepeatsTransaction covers the request
+// itself.
 func TestLostBeeperReply(t *testing.T) {
 	b := newCaptionBridge(t)
 	m := b.flaky()
@@ -174,9 +175,7 @@ func TestLostBeeperReply(t *testing.T) {
 	if rows := b.count("SELECT COUNT(*) FROM message"); rows != 1 || b.pending() != 0 {
 		t.Fatalf("%d rows, %d waiting", rows, b.pending())
 	}
-	// The retry has no transaction ID that Beeper could recognize, and the
-	// database can't show the second copy.
-	knownGap(t, len(m.sent) == 2, "a lost reply from Beeper puts the message there twice")
+	// This holds for a server that follows the specification, like flakyMatrix.
 	if len(m.sent) != 1 {
 		t.Fatalf("sent %d times", len(m.sent))
 	}

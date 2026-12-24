@@ -4,6 +4,9 @@ package connector
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -11,6 +14,8 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/matrix"
 	"maunium.net/go/mautrix/bridgev2/networkid"
+	"maunium.net/go/mautrix/event"
+	"maunium.net/go/mautrix/id"
 
 	"go.mau.fi/mautrix-zalo/pkg/zalolib"
 )
@@ -191,7 +196,7 @@ func inTurn[T any](c *ZaloClient, m zalolib.LiveMessage, turn inboxTurn, send re
 			}
 			converted, err := convert(ctx, portal, intent, data)
 			if err == nil {
-				_, res := portal.Internal().SendConvertedMessage(ctx, c.login, send.id, intent, send.sender.Sender, converted, send.at, send.at.UnixMilli(), nil, true)
+				_, res := portal.Internal().SendConvertedMessage(ctx, c.login, send.id, steadyIntent{intent}, send.sender.Sender, converted, send.at, send.at.UnixMilli(), nil, true)
 				if res.Success {
 					// Nothing is left for the framework to send.
 					return &bridgev2.ConvertedMessage{}, nil
@@ -213,4 +218,29 @@ func inTurn[T any](c *ZaloClient, m zalolib.LiveMessage, turn inboxTurn, send re
 				failed(ctx, errNotHandled)
 			}
 		}
+}
+
+// steadyIntent sends every new message with the same transaction ID each time.
+// Beeper can have the message although its answer never arrived. The Matrix
+// specification then promises the first event again instead of a second one.
+// The content doesn't matter, so this also covers encrypted rooms, where every
+// attempt looks different.
+type steadyIntent struct{ bridgev2.MatrixAPI }
+
+func (i steadyIntent) SendMessage(ctx context.Context, room id.RoomID, kind event.Type, content *event.Content, extra *bridgev2.MatrixSendExtra) (*mautrix.RespSendEvent, error) {
+	// An edit or a removal comes with the event ID of the message it changes.
+	if extra != nil && extra.TransactionID == "" && extra.MessageMeta != nil && extra.MessageMeta.MXID == "" {
+		steady, meta := *extra, extra.MessageMeta
+		steady.TransactionID = steadyTxnID(string(room), string(meta.Room.Receiver), string(meta.Room.ID), string(meta.ID), string(meta.PartID))
+		extra = &steady
+	}
+	return i.MatrixAPI.SendMessage(ctx, room, kind, content, extra)
+}
+
+// steadyTxnID includes the room, because a rebuilt room needs its messages
+// again. Homeservers log these IDs, so it is a hash of the Zalo IDs.
+func steadyTxnID(parts ...string) string {
+	raw, _ := json.Marshal(parts) // Keeps the parts apart. Strings can't fail.
+	sum := sha256.Sum256(raw)
+	return "zalo_" + base64.RawURLEncoding.EncodeToString(sum[:])
 }

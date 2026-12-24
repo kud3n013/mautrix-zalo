@@ -226,3 +226,5 @@ The bridge has to stop while Zalo doesn't answer. Use only the test chat, and a 
 5. Wait 3 minutes, or 11 minutes if the realtime connection is off or fails. Beeper must show the message as not sent, with "Zalo delivery unconfirmed. Check the conversation before resending." The message must not be in Zalo.
 6. Restart the bridge and wait again. Beeper must not report the message a second time.
 7. Note what Beeper offers for this message on desktop and on the phone. If there is a **Retry**, use it once. Look in Zalo how many copies arrive.
+
+On 24 December 2026, in a direct chat, Beeper first showed "Checking whether Zalo received this message". About 2.5 minutes after the bridge was started again, it showed the message as not sent, with the text above. The message was not in Zalo. Beeper offered no **Retry**, because the bridge reports the failure as final. Step 6 was not done.

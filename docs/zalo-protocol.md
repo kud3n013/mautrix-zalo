@@ -39,7 +39,7 @@ Summary of what has been seen. The [roadmap](../ROADMAP.md) has the full status.
 | Replies | Both directions, in a group | A reply from Beeper in a direct chat |
 | Group members | The import, and the check of the group versions | A signal for one person who joins or leaves |
 | Mentions | From Beeper: reported working in a test group on 22 December 2026 | One that comes from Zalo, and one in a text reply |
-| Recalls | Your own messages, in a group, both directions | By someone else, in a direct chat, or a refusal |
+| Recalls | Your own messages, both directions. By the other person in a direct chat | By someone else in a group, or a refusal |
 | Deletions | One, only for this account, in a group | For everyone, by a group admin |
 | Polls | Poll messages in groups, reading a poll, votes, one poll created in Beeper, and results in Beeper | A poll control, a closed poll, an anonymous one, and one with hidden results |
 | Calls | A direct video call that was answered, a voice call that was cancelled, and group calls that were missed, answered and declined | A direct call that was declined |
@@ -433,7 +433,7 @@ Opening a chat makes no request to the other person. A Zalo direct chat needs no
 
 ## Locations
 
-Evidence: the web client's code. `ctdozlite` reads the same fields and several other names for them. The bridge has not seen a real location yet.
+Evidence: the web client's code. `ctdozlite` reads the same fields and several other names for them. A real current position arrived on 24 December 2026. A place picked on the map has not been seen yet.
 
 **Receiving.** The `msgType` is `chat.location.new`. `content` has `title` and `description`. `content.params` is a JSON string with `latitude`, `longitude`, `placeId`, `isUserLocation` and `srcId`. The web client itself builds a map link from the coordinates. The bridge does the same and ignores `href`. Without valid coordinates it writes a notice. Imported phone history shows a location as text, as before.
 
@@ -465,7 +465,7 @@ Zalo treats "seen" as a position in the chat. In a direct chat on 24 December 20
 
 ## Typing
 
-Evidence: `sendIsTyping` and `_processRawMessages` in the web client, and `ctdozlite` for sending. Sending was reported working on 23 December 2026. The bridge has not recognized a real incoming signal yet.
+Evidence: `sendIsTyping` and `_processRawMessages` in the web client, and `ctdozlite` for sending. Sending was reported working on 23 December 2026. Incoming signals were recognized in a direct chat on 24 December 2026. Groups have not been checked.
 
 | Chat | Command | Request | Parameters |
 | --- | --- | --- | --- |

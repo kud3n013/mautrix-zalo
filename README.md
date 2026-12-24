@@ -281,13 +281,13 @@ Send commands to the bot's chat. Commands also work inside a bridged chat. The p
 
 ### Hide seen and typing
 
-Hiding them in one chat has worked with a real account. The commands with `all` are not tested in the Zalo app yet.
+Both have worked in a real direct chat, for one chat and for all chats.
 
 **One chat:** send `seen off` and a part of the chat's name to the bot's chat. Capitals and Vietnamese marks don't matter. If several chats match, answer with a number. In a Zalo chat, send `!zalo seen off` without a name. The other people there don't see these commands.
 
 **All chats:** send `seen off all` or `seen on all` to the bot's chat. It works at once, without a restart.
 
-- **`seen off`** hides that you read and type. What you read in Beeper meanwhile is not reported later either.
+- **`seen off`** hides that you read and type. The bridge doesn't report later what you read in Beeper meanwhile. But once you read a newer message in that chat with "seen" on, Zalo shows the older ones as seen too. The bridge can't prevent that.
 - **`seen on`** shows that you read, even if `network.send_read_receipts` is off. Typing also needs `network.send_typing`. If you send it inside a chat, the messages that are already there stay unreported.
 - **A chat's own setting always wins.** After `seen off all`, a chat with `seen on` still shows that you read, but not that you type. The bot's answer lists these chats.
 - **`seen reset`** removes a chat's own setting, so that it follows the general one again. It works like `seen off`, with a part of the name or inside the chat.

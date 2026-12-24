@@ -461,6 +461,8 @@ The web client makes one attempt, and does not try again after the errors 114 an
 
 The bridge saves these fields with each message from another person, but only while `network.send_read_receipts` or the chat's own `seen on` is on, or after `seen off all` or `seen on all` was used. It therefore sends nothing for older messages, for imported history, and for polls. A receipt covers the messages between the last read position and the new one. If there is no last position, it covers only the message that was read. A private read receipt in Beeper is not passed on.
 
+Zalo treats "seen" as a position in the chat. In a direct chat on 24 December 2026, the bridge left out a message that was read while hidden and reported only the next one. Zalo then showed both as seen.
+
 ## Typing
 
 Evidence: `sendIsTyping` and `_processRawMessages` in the web client, and `ctdozlite` for sending. Sending was reported working on 23 December 2026. The bridge has not recognized a real incoming signal yet.

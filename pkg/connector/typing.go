@@ -57,8 +57,9 @@ func (c *ZaloClient) sendsTyping() bool {
 	return c != nil && c.connector != nil && c.connector.Config.SendTyping
 }
 
-// HandleMatrixTyping does nothing unless send_typing is on and the chat is not
-// hidden.
+// HandleMatrixTyping does nothing unless send_typing is on and typing is not
+// hidden, in the chat or in general. While someone types, bridgev2 calls it
+// again and again, so a new choice also counts for typing that already started.
 func (c *ZaloClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
 	if !c.sendsTyping() || msg == nil || !msg.IsTyping {
 		return nil
@@ -72,7 +73,7 @@ func (c *ZaloClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.Matri
 	}
 	if rule, err := c.seenRule(ctx, string(msg.Portal.ID)); err != nil {
 		return fmt.Errorf("zalo: read the seen choice: %w", err)
-	} else if !c.showsTyping(rule.choice) {
+	} else if !c.showsTyping(rule) {
 		return nil
 	}
 	if !c.typing.allow(string(msg.Portal.ID), time.Now()) {

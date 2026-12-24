@@ -37,25 +37,27 @@ func (c *ZaloClient) sendsReadReceipts() bool {
 	return c != nil && c.connector != nil && c.connector.Config.SendReadReceipts
 }
 
-// HandleMatrixReadReceipt does nothing unless send_read_receipts or the chat's
-// own choice is on. After an error bridgev2 keeps the old read position, so the
-// next receipt covers the same messages again.
+// HandleMatrixReadReceipt does nothing unless the chat's own choice, the general
+// one or send_read_receipts shows it. After an error bridgev2 keeps the old read
+// position, so the next receipt covers the same messages again.
 func (c *ZaloClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.MatrixReadReceipt) error {
 	var rule seenRule
+	hidden := false
 	if msg != nil && msg.Portal != nil && msg.Portal.Portal != nil {
 		var err error
 		if rule, err = c.seenRule(ctx, string(msg.Portal.ID)); err != nil {
 			return fmt.Errorf("zalo: read the seen choice: %w", err)
 		}
-	}
-	if !c.showsSeen(rule.choice) {
-		if rule.choice == seenOff {
+		hidden = !c.showsSeen(rule) || rule.hidesReadAt(msg.Receipt.Timestamp)
+		if store := c.seenStore(); hidden && store != nil && msg.Portal.ID != "" {
 			// The read position of bridgev2 moves on as well, so a failure
 			// here is no reason to keep the old one.
-			if err := c.seenStore().readWhileHidden(ctx, string(c.login.ID), string(msg.Portal.ID), msg.ReadUpTo); err != nil {
+			if err = store.readWhileHidden(ctx, string(c.login.ID), string(msg.Portal.ID), msg.ReadUpTo); err != nil {
 				zerolog.Ctx(ctx).Err(err).Msg("Failed to save what was read in a hidden chat")
 			}
 		}
+	}
+	if hidden || !c.showsSeen(rule) {
 		return nil
 	}
 	sender, ok := c.session.(seenSender)

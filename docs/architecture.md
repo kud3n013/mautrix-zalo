@@ -46,7 +46,8 @@ Everything is in the bridge's SQLite database. The Zalo session is there too, in
 | `zalo_recall` | Messages that were recalled or deleted |
 | `zalo_poll` | Which Beeper message shows a poll, the order of its options, and which answer belongs to which Zalo option |
 | `zalo_poll_send` | Polls created in Beeper, so that none is created twice |
-| `zalo_seen_choice` | For each chat, what the `seen` command chose, and up to where you read while it was hidden |
+| `zalo_seen_choice` | For each chat, what the `seen` command chose, up to where you read while it was hidden, and since when it is shown again. A chat without a choice has a row too once you read something there while it was hidden |
+| `zalo_seen_general` | For each login, what `seen off all` or `seen on all` chose, and since when seen is shown again |
 | `zalo_phone_history` | Imported history. It stays after the import |
 | `zalo_phone_progress` | For each chat, up to where the history transfer is complete |
 
@@ -201,10 +202,14 @@ An older page does not wait forever. If Zalo can be reached but the link still f
 | Recall from Beeper | One attempt, no retry. If Zalo refuses, the bot writes in the chat |
 | Reaction from Zalo | Read only from the realtime stream. Waits up to 10 minutes for its message. Reactions from before the first use are ignored |
 | Reaction from Beeper | Tried once more after a timeout or Zalo's error code 112 |
-| Read receipt from Beeper | Only with `network.send_read_receipts` or `seen on` for the chat, and never with `seen off`. One attempt. After an error the next receipt covers the same messages again |
-| Typing from Beeper | Only with `network.send_typing`, and never with `seen off` for the chat. At most once every 10 seconds for each chat, without a retry |
+| Read receipt from Beeper | Only if seen is shown for the chat, see below. One attempt. After an error the next receipt covers the same messages again |
+| Typing from Beeper | Only with `network.send_typing`, and never with `seen off` for the chat or `seen off all`. At most once every 10 seconds for each chat, without a retry |
 | Typing from Zalo | Read only from the realtime stream, shown for 10 seconds, and only in chats that are already in Beeper |
 | Call alert | Only for a call that started to ring at most 60 seconds ago. Each call gives one alert |
+
+**Seen in a chat.** The chat's own choice comes first, then the general one from `seen off all` or `seen on all`, then `network.send_read_receipts`. For every receipt and typing signal the bridge reads the choices from the database in one query. If that fails, it sends nothing. A receipt can wait while a command already runs, so the time of reading counts: what was read before the chat was shown again is not reported. Commands save everything in one transaction, or nothing. An older version of the bridge ignores the general choice and follows the config.
+
+Beeper is told what the config allows, not what the commands chose. Otherwise `seen off all` would send an event to every room.
 
 The details are in the protocol notes: [recalls](zalo-protocol.md#recalled-and-deleted-messages) and [calls](zalo-protocol.md#call-signals).
 

@@ -12,6 +12,8 @@ import (
 )
 
 func (z *ZaloConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
+	// The seen command can only hide typing, and HandleMatrixTyping checks that
+	// for each repeat. So the option alone decides whether there are repeats.
 	var typingRepeat time.Duration
 	if z != nil && z.Config.SendTyping {
 		typingRepeat = typingInterval
@@ -90,6 +92,8 @@ func (c *ZaloClient) GetCapabilities(ctx context.Context, portal *bridgev2.Porta
 	if portal != nil && portal.Portal != nil && zalolib.IsGroupConversationID(string(portal.ID)) {
 		caps = groupCaps
 	}
+	// These say what the bridge supports, so they follow the config and not the
+	// seen command. Otherwise each change would send an event to every room.
 	receipts, typing := c.sendsReadReceipts(), c.sendsTyping()
 	if !receipts && !typing {
 		return caps

@@ -28,7 +28,7 @@ func (b *recallBridge) say(room id.RoomID, text string) string {
 	br := b.login.Bridge
 	br.Bot = recallIntent{m: b.matrix, mxid: "@bot:test"}
 	user, err := br.GetUserByMXID(b.t.Context(), "@u:test")
-	if err != nil || len(user.GetUserLogins()) != 1 {
+	if err != nil || len(user.GetUserLogins()) == 0 {
 		b.t.Fatal("no login for the command", err)
 	}
 	proc := commands.NewProcessor(br).(*commands.Processor)
@@ -145,7 +145,8 @@ func TestSeenOnWhileOptionIsOff(t *testing.T) {
 	reply := `{"error_code":0}`
 	b, got := receiptBridge(t, &reply)
 	b.connector.Config = Config{}
-	b.expect("!2002:test", "seen on", "Others can see when you read in Beeper, but not when you type.")
+	b.nameSeenChats()
+	b.expect(seenBotRoom, "seen on dang", "Others can see when you read in Beeper, but not when you type.")
 	if err := b.read(b.unread("2002", 1), 0); err != nil || len(*got) != 1 {
 		t.Fatalf("chosen chat: %v, %d receipts", err, len(*got))
 	}
@@ -238,10 +239,10 @@ func TestSeenNames(t *testing.T) {
 	b := newRecallBridge(t)
 	b.connector.Config.SendReadReceipts = true
 	b.nameSeenChats()
-	b.expect(seenBotRoom, "seen", "General setting: Others can see when you read", "No chat has its own setting.")
+	b.expect(seenBotRoom, "seen", "General setting: Others can see when you read", "No chat is different.")
 	b.expect(seenBotRoom, "SEEN Off   ĐẶNG  thu", "Seen is off for Đặng Thử Nghiệm.")
 	b.expect(seenBotRoom, "seen off bep", "Seen is off for Nhóm *Thử* Bếp.")
-	if b.chosen("2002") != seenOff || b.chosen("g42") != seenOff || b.chosen("2003") != seenGeneral {
+	if b.chosen("2002") != seenOff || b.chosen("g42") != seenOff || b.chosen("2003") != seenDefault {
 		t.Fatal("wrong chats changed")
 	}
 	b.expect(seenBotRoom, "seen on dang")
@@ -253,10 +254,11 @@ func TestSeenNames(t *testing.T) {
 	for _, bad := range []string{"seen off", "seen maybe", "seen thu"} {
 		b.expect(seenBotRoom, bad, "Use seen off <chat name>")
 	}
+	b.expect(seenBotRoom, "seen reset dang", "The general setting now applies to Đặng Thử Nghiệm. Others can see when you read")
 	b.expect("!2002:test", "seen off bep", "only for that chat")
 	b.expect("!2002:test", "seen", "This is your general setting.")
 	b.expect("!g42:test", "seen", "You chose this for this chat.")
-	if b.chosen("2002") != seenGeneral {
+	if b.chosen("2002") != seenDefault {
 		t.Fatal("a name inside a chat changed that chat")
 	}
 	// A direct chat without its own title uses the contact's name.
@@ -306,7 +308,7 @@ func TestSeenNumberedChoice(t *testing.T) {
 	}
 	b.expect(seenBotRoom, "21", "from 1 to 20")
 	b.expect(seenBotRoom, "1", "Seen is off for An.")
-	if b.chosen("2003") != seenOff || b.chosen("2002") != seenGeneral {
+	if b.chosen("2003") != seenOff || b.chosen("2002") != seenDefault {
 		t.Fatal("the number chose the wrong chat")
 	}
 }
@@ -331,7 +333,7 @@ func TestSeenKeepsWaitingSignIn(t *testing.T) {
 	b.expect(seenBotRoom, "1", "ok")
 	b.expect(seenBotRoom, "seen off dang", "Seen is off for Đặng Thử Nghiệm.")
 	b.expect(seenBotRoom, "code", "ok")
-	if len(signIn.answers) != 2 || b.chosen("2003") != seenGeneral {
+	if len(signIn.answers) != 2 || b.chosen("2003") != seenDefault {
 		t.Fatalf("sign-in got %q", signIn.answers)
 	}
 }

@@ -5,12 +5,10 @@ package connector
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"maunium.net/go/mautrix/bridgev2"
@@ -23,15 +21,20 @@ import (
 // maxSeenMatches keeps the numbered list short enough for a phone.
 const maxSeenMatches = 20
 
-// seenCommand hides or shows seen and typing for one chat. In a Zalo chat it
-// means that chat. Anywhere else it takes a part of the chat's name.
+// seenAll is always the general setting and never a chat's name. A chat with
+// this name can be changed with the command inside the chat.
+const seenAll = "all"
+
+// seenCommand hides or shows seen and typing, for one chat or in general. In a
+// Zalo chat it means that chat. Anywhere else it takes a part of the chat's
+// name, or "all".
 var seenCommand = &commands.FullHandler{
 	Name:          "seen",
 	RequiresLogin: true,
 	Help: commands.HelpMeta{
 		Section:     commands.HelpSectionChats,
-		Description: "Hide or show in one Zalo chat that you read and type. In the bot's chat, add a part of the chat's name. Without anything, show the current setting.",
-		Args:        "[on|off] [chat name]",
+		Description: "Hide or show that you read and type. In the bot's chat, add a part of a chat's name, or all for the general setting. A chat's own setting wins until you reset it. Without anything, show the current setting.",
+		Args:        "[on|off|reset] [chat name|all]",
 	},
 	Func: runSeenCommand,
 }
@@ -70,30 +73,47 @@ func runSeenCommand(ce *commands.Event) {
 		commands.StoreCommandState(ce.User, nil) // A new command replaces the old list.
 	}
 	var choice seenChoice
-	if len(ce.Args) > 0 {
-		choice = seenChoice(strings.ToLower(ce.Args[0]))
-		if choice != seenOn && choice != seenOff {
+	show := len(ce.Args) == 0
+	if !show {
+		switch word := strings.ToLower(ce.Args[0]); word {
+		case "on", "off":
+			choice = seenChoice(word)
+		case "reset":
+			choice = seenDefault
+		default:
 			seenUsage(ce)
 			return
 		}
 	}
+	all := len(ce.Args) == 2 && strings.EqualFold(ce.Args[1], seenAll)
 	if ce.Portal != nil {
-		if len(ce.Args) > 1 {
+		if all {
+			plainReply(ce, "Nothing changed. To change the general setting, send seen off all or seen on all to the bot's chat.")
+			return
+		} else if len(ce.Args) > 1 {
 			plainReply(ce, "Inside a chat, the command is only for that chat. Leave out the name, or use the bot's chat.")
 			return
 		}
 		target, ok := seenPortalTarget(ce)
 		if !ok {
 			plainReply(ce, "This chat doesn't belong to your Zalo login.")
-		} else if choice == seenGeneral {
+		} else if show {
 			showSeenChat(ce, target)
 		} else {
 			applySeen(ce, target, choice)
 		}
 		return
 	}
-	if choice == seenGeneral {
+	if show {
 		listSeen(ce)
+		return
+	} else if all && choice == seenDefault {
+		// It could mean the general setting or that of every chat, and the
+		// wrong guess could show what the user wants to hide.
+		plainReply(ce, "Nothing changed. Reset is for one chat. For the general setting, use seen off all or seen on all.")
+		return
+	} else if all {
+		applySeenAll(ce, choice)
 		return
 	}
 	query := foldChatName(strings.Join(ce.Args[1:], " "))
@@ -153,10 +173,10 @@ func (p *seenPick) Run(ce *commands.Event) {
 func seenUsage(ce *commands.Event) {
 	if ce.Portal != nil {
 		prefix := ce.Bridge.Config.CommandPrefix
-		plainReply(ce, "Use %s seen off, %s seen on or %s seen.", prefix, prefix, prefix)
+		plainReply(ce, "Use %s seen off, %s seen on, %s seen reset or %s seen.", prefix, prefix, prefix, prefix)
 		return
 	}
-	plainReply(ce, "Use seen off <chat name>, seen on <chat name> or seen.")
+	plainReply(ce, "Use seen off <chat name>, seen on <chat name>, seen reset <chat name> or seen. For the general setting, use seen off all or seen on all.")
 }
 
 func seenClient(login *bridgev2.UserLogin) (*ZaloClient, bool) {
@@ -167,9 +187,19 @@ func seenClient(login *bridgev2.UserLogin) (*ZaloClient, bool) {
 	return c, ok && c.seenStore() != nil
 }
 
-func seenPortalTarget(ce *commands.Event) (seenTarget, bool) {
+func seenClients(ce *commands.Event) (out []*ZaloClient) {
 	for _, login := range ce.User.GetUserLogins() {
-		if c, ok := seenClient(login); ok && login.ID == ce.Portal.Receiver {
+		if c, ok := seenClient(login); ok {
+			out = append(out, c)
+		}
+	}
+	slices.SortFunc(out, func(a, b *ZaloClient) int { return cmp.Compare(a.login.ID, b.login.ID) })
+	return
+}
+
+func seenPortalTarget(ce *commands.Event) (seenTarget, bool) {
+	for _, c := range seenClients(ce) {
+		if c.login.ID == ce.Portal.Receiver {
 			return seenTarget{c, ce.Portal.ID, "this chat"}, true
 		}
 	}
@@ -217,11 +247,7 @@ func foldChatName(name string) string {
 }
 
 func findSeenTargets(ce *commands.Event, query string) (found []seenTarget, err error) {
-	for _, login := range ce.User.GetUserLogins() {
-		c, ok := seenClient(login)
-		if !ok {
-			continue
-		}
+	for _, c := range seenClients(ce) {
 		targets, err := c.seenTargets(ce.Ctx)
 		if err != nil {
 			return nil, err
@@ -277,32 +303,44 @@ func seenLabels(targets []seenTarget) []string {
 
 func applySeen(ce *commands.Event, target seenTarget, choice seenChoice) {
 	c := target.client
-	// Keep "off" even if the option is off too, so that turning the option on
-	// later doesn't show this chat. "on" needs no choice if the option is on.
-	stored := choice
-	if choice == seenOn && c.sendsReadReceipts() {
-		stored = seenGeneral
-	}
-	store, login, chat := c.seenStore(), string(c.login.ID), string(target.chat)
-	rule, err := store.seenRule(ce.Ctx, login, chat)
-	if err == nil && ce.Portal != nil && rule.choice == seenOff && choice == seenOn {
-		// The chat is open, so what is in it was read while it was hidden. The
-		// receipt for the bot's answer would report it.
-		err = store.readWhileHidden(ce.Ctx, login, chat, time.Now())
-	}
-	if err == nil {
-		err = store.setSeenChoice(ce.Ctx, login, chat, stored)
-	}
+	open := ce.Portal != nil && ce.Portal.ID == target.chat && ce.Portal.Receiver == c.login.ID
+	rule, err := c.chooseSeen(ce.Ctx, string(target.chat), choice, open)
 	if err != nil {
 		ce.Log.Err(err).Msg("Failed to save the seen choice")
 		plainReply(ce, "The bridge couldn't save this. Nothing changed.")
-		return
+	} else if choice == seenDefault {
+		plainReply(ce, "The general setting now applies to %s. %s", target.name, c.describeSeen(rule))
+	} else {
+		plainReply(ce, "Seen is %s for %s. %s", choice, target.name, c.describeSeen(rule))
 	}
-	plainReply(ce, "Seen is %s for %s. %s", choice, target.name, c.describeSeen(stored))
 }
 
-func (c *ZaloClient) describeSeen(choice seenChoice) string {
-	switch seen, typing := c.showsSeen(choice), c.showsTyping(choice); {
+// applySeenAll changes the general setting of all the user's Zalo logins.
+func applySeenAll(ce *commands.Event, choice seenChoice) {
+	clients := seenClients(ce)
+	if len(clients) == 0 {
+		plainReply(ce, "No Zalo login is available. Nothing changed.")
+		return
+	}
+	if err := chooseSeenGeneral(ce.Ctx, clients, choice); err != nil {
+		ce.Log.Err(err).Msg("Failed to save the general seen choice")
+		plainReply(ce, "The bridge couldn't save this. Nothing changed.")
+		return
+	}
+	var text strings.Builder
+	fmt.Fprintf(&text, "Seen is %s for all chats that don't have their own setting. %s\n", choice, clients[0].describeSeen(seenRule{general: choice}))
+	if hidden, shown, err := differentSeenTargets(ce.Ctx, clients); err != nil {
+		ce.Log.Err(err).Msg("Failed to list the seen choices")
+		text.WriteString("\nThe bridge couldn't list the chats with their own setting. Send seen to try again.")
+	} else if len(hidden)+len(shown) > 0 {
+		writeSeenTargets(&text, hidden, shown)
+		text.WriteString("\nThese chats keep their own setting. To change that, send seen reset with a part of the name.")
+	}
+	plainReply(ce, "%s", strings.TrimSpace(text.String()))
+}
+
+func (c *ZaloClient) describeSeen(rule seenRule) string {
+	switch seen, typing := c.showsSeen(rule), c.showsTyping(rule); {
 	case seen && typing:
 		return "Others can see when you read and type in Beeper."
 	case seen:
@@ -322,35 +360,51 @@ func showSeenChat(ce *commands.Event, target seenTarget) {
 		return
 	}
 	source := "You chose this for this chat."
-	if rule.choice == seenGeneral {
+	if rule.choice == seenDefault {
 		source = "This is your general setting."
 	}
-	plainReply(ce, "%s %s", target.client.describeSeen(rule.choice), source)
+	plainReply(ce, "%s %s", target.client.describeSeen(rule), source)
 }
 
 func listSeen(ce *commands.Event) {
-	var hidden, shown []seenTarget
-	var general string
-	for _, login := range ce.User.GetUserLogins() {
-		c, ok := seenClient(login)
-		if !ok {
-			continue
-		}
-		general = c.describeSeen(seenGeneral)
-		off, on, err := c.chosenSeenTargets(ce.Ctx)
-		if err != nil {
-			ce.Log.Err(err).Msg("Failed to list the seen choices")
-			plainReply(ce, "The bridge couldn't read the settings.")
-			return
-		}
-		hidden, shown = append(hidden, off...), append(shown, on...)
-	}
-	if general == "" {
+	clients := seenClients(ce)
+	if len(clients) == 0 {
 		plainReply(ce, "No Zalo login is available.")
 		return
 	}
+	general, same := make([]string, len(clients)), true
+	hidden, shown, err := differentSeenTargets(ce.Ctx, clients)
+	for i, c := range clients {
+		if err != nil {
+			break
+		}
+		var rule seenRule
+		rule, err = c.seenRule(ce.Ctx, "")
+		general[i] = c.describeSeen(rule)
+		same = same && general[i] == general[0]
+	}
+	if err != nil {
+		ce.Log.Err(err).Msg("Failed to list the seen choices")
+		plainReply(ce, "The bridge couldn't read the settings.")
+		return
+	}
 	var text strings.Builder
-	fmt.Fprintf(&text, "General setting: %s\n", general)
+	if same {
+		fmt.Fprintf(&text, "General setting: %s\n", general[0])
+	} else {
+		for i, c := range clients {
+			fmt.Fprintf(&text, "General setting for %s: %s\n", cmp.Or(c.login.RemoteName, string(c.login.ID)), general[i])
+		}
+	}
+	if len(hidden)+len(shown) == 0 {
+		text.WriteString("\nNo chat is different.\n")
+	}
+	writeSeenTargets(&text, hidden, shown)
+	text.WriteString("\nTo change one chat, send seen off, seen on or seen reset with a part of its name. To change the general setting, send seen off all or seen on all.")
+	plainReply(ce, "%s", text.String())
+}
+
+func writeSeenTargets(text *strings.Builder, hidden, shown []seenTarget) {
 	for _, part := range []struct {
 		title   string
 		targets []seenTarget
@@ -358,28 +412,43 @@ func listSeen(ce *commands.Event) {
 		if len(part.targets) == 0 {
 			continue
 		}
-		fmt.Fprintf(&text, "\n%s\n", part.title)
+		fmt.Fprintf(text, "\n%s\n", part.title)
 		names := seenLabels(part.targets)
 		slices.Sort(names)
 		for _, name := range names {
-			fmt.Fprintf(&text, "- %s\n", name)
+			fmt.Fprintf(text, "- %s\n", name)
 		}
 	}
-	if len(hidden)+len(shown) == 0 {
-		text.WriteString("\nNo chat has its own setting.\n")
-	}
-	text.WriteString("\nTo change one, send seen off or seen on with a part of its name.")
-	plainReply(ce, "%s", text.String())
 }
 
-func (c *ZaloClient) chosenSeenTargets(ctx context.Context) (hidden, shown []seenTarget, err error) {
-	store := c.seenStore()
-	if store == nil {
-		return nil, nil, errors.New("zalo: no store for the seen choice")
+// differentSeenTargets lists the chats whose own choice makes a difference now.
+func differentSeenTargets(ctx context.Context, clients []*ZaloClient) (hidden, shown []seenTarget, err error) {
+	for _, c := range clients {
+		off, on, err := c.differentSeenTargets(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		hidden, shown = append(hidden, off...), append(shown, on...)
 	}
-	choices, err := store.seenChoices(ctx, string(c.login.ID))
-	if err != nil || len(choices) == 0 {
+	return hidden, shown, nil
+}
+
+func (c *ZaloClient) differentSeenTargets(ctx context.Context) (hidden, shown []seenTarget, err error) {
+	general, err := c.seenRule(ctx, "")
+	if err != nil {
 		return nil, nil, err
+	}
+	choices, err := c.seenStore().seenChoices(ctx, string(c.login.ID))
+	if err != nil {
+		return nil, nil, err
+	}
+	for chat, choice := range choices {
+		if c.describeSeen(seenRule{choice: choice, general: general.general}) == c.describeSeen(general) {
+			delete(choices, chat)
+		}
+	}
+	if len(choices) == 0 {
+		return nil, nil, nil
 	}
 	targets, err := c.seenTargets(ctx)
 	if err != nil {

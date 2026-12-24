@@ -4,7 +4,6 @@ package connector
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -16,11 +15,12 @@ import (
 	"maunium.net/go/mautrix/event"
 )
 
-// seenChoice is what the user chose for one chat with the seen command.
+// seenChoice is what the user chose with the seen command, for one chat or in
+// general.
 type seenChoice string
 
 const (
-	seenGeneral seenChoice = "" // follow the options in the config
+	seenDefault seenChoice = "" // a chat follows the general choice, and that one the config
 	seenOff     seenChoice = "off"
 	seenOn      seenChoice = "on"
 )
@@ -30,33 +30,65 @@ const (
 // overwrite a change that the loop is making.
 //
 // read_ts is the newest position, in nanoseconds, that was read while the chat
-// was hidden. Nothing up to it is ever reported as seen.
+// was hidden. Nothing up to it is ever reported as seen. A chat without a
+// choice can have it too. The column shown_ts was added later.
 const seenSchema = `CREATE TABLE IF NOT EXISTS zalo_seen_choice (
 	login_id TEXT NOT NULL, chat_id TEXT NOT NULL,
 	choice TEXT NOT NULL DEFAULT '', read_ts BIGINT NOT NULL DEFAULT 0,
 	PRIMARY KEY(login_id,chat_id))`
 
+// The general choice has a separate table, because an older bridge would list a
+// row without a chat as a chat.
+const seenGeneralSchema = `CREATE TABLE IF NOT EXISTS zalo_seen_general (
+	login_id TEXT PRIMARY KEY, choice TEXT NOT NULL, shown_ts BIGINT NOT NULL DEFAULT 0)`
+
+// seenRule is everything that decides about seen and typing in one chat.
+//
+// The two shown times are when a choice last turned a hidden chat into a shown
+// one. A receipt can wait in the chat's event loop while the command already
+// runs, so the time of reading decides, not the time of handling.
 type seenRule struct {
-	choice    seenChoice
-	readUntil int64
+	choice, general         seenChoice
+	readUntil               int64
+	shownAt, generalShownAt int64
 }
 
-func (s *deliveryStore) seenRule(ctx context.Context, login, chat string) (rule seenRule, err error) {
-	err = s.db.QueryRow(ctx, "SELECT choice,read_ts FROM zalo_seen_choice WHERE login_id=$1 AND chat_id=$2", login, chat).Scan(&rule.choice, &rule.readUntil)
-	if errors.Is(err, sql.ErrNoRows) {
-		err = nil
+// hidesReadAt tells if something was read before the chat was shown again.
+func (r seenRule) hidesReadAt(at time.Time) bool {
+	since := r.shownAt
+	if r.choice != seenOn {
+		since = max(since, r.generalShownAt)
 	}
+	return !at.IsZero() && at.UnixNano() <= since
+}
+
+// seenRule reads both choices at once. Without a chat, it is the general rule.
+func (s *deliveryStore) seenRule(ctx context.Context, login, chat string) (rule seenRule, err error) {
+	err = s.db.QueryRow(ctx, `SELECT COALESCE(c.choice,''),COALESCE(c.read_ts,0),COALESCE(c.shown_ts,0),COALESCE(g.choice,''),COALESCE(g.shown_ts,0)
+		FROM (SELECT 1 AS one) AS base
+		LEFT JOIN zalo_seen_choice c ON c.login_id=$1 AND c.chat_id=$2
+		LEFT JOIN zalo_seen_general g ON g.login_id=$1`, login, chat).
+		Scan(&rule.choice, &rule.readUntil, &rule.shownAt, &rule.general, &rule.generalShownAt)
 	return
 }
 
-func (s *deliveryStore) setSeenChoice(ctx context.Context, login, chat string, choice seenChoice) error {
-	_, err := s.db.Exec(ctx, `INSERT INTO zalo_seen_choice(login_id,chat_id,choice) VALUES($1,$2,$3)
-		ON CONFLICT(login_id,chat_id) DO UPDATE SET choice=excluded.choice`, login, chat, choice)
+func (s *deliveryStore) saveSeenRule(ctx context.Context, login, chat string, rule seenRule) error {
+	_, err := s.db.Exec(ctx, `INSERT INTO zalo_seen_choice(login_id,chat_id,choice,read_ts,shown_ts) VALUES($1,$2,$3,$4,$5)
+		ON CONFLICT(login_id,chat_id) DO UPDATE SET choice=excluded.choice,shown_ts=excluded.shown_ts,
+		read_ts=CASE WHEN excluded.read_ts>zalo_seen_choice.read_ts THEN excluded.read_ts ELSE zalo_seen_choice.read_ts END`,
+		login, chat, rule.choice, rule.readUntil, rule.shownAt)
+	return err
+}
+
+func (s *deliveryStore) saveSeenGeneral(ctx context.Context, login string, rule seenRule) error {
+	_, err := s.db.Exec(ctx, `INSERT INTO zalo_seen_general(login_id,choice,shown_ts) VALUES($1,$2,$3)
+		ON CONFLICT(login_id) DO UPDATE SET choice=excluded.choice,shown_ts=excluded.shown_ts`, login, rule.general, rule.generalShownAt)
 	return err
 }
 
 func (s *deliveryStore) readWhileHidden(ctx context.Context, login, chat string, until time.Time) error {
-	_, err := s.db.Exec(ctx, "UPDATE zalo_seen_choice SET read_ts=$3 WHERE login_id=$1 AND chat_id=$2 AND read_ts<$3", login, chat, until.UnixNano())
+	_, err := s.db.Exec(ctx, `INSERT INTO zalo_seen_choice(login_id,chat_id,read_ts) VALUES($1,$2,$3)
+		ON CONFLICT(login_id,chat_id) DO UPDATE SET read_ts=excluded.read_ts WHERE zalo_seen_choice.read_ts<excluded.read_ts`, login, chat, until.UnixNano())
 	return err
 }
 
@@ -93,18 +125,67 @@ func (c *ZaloClient) seenRule(ctx context.Context, chat string) (seenRule, error
 	return store.seenRule(ctx, string(c.login.ID), chat)
 }
 
-// showsSeen and showsTyping combine the choice with the options in the config.
-// "on" is about seen only: typing still needs its own option.
-func (c *ZaloClient) showsSeen(choice seenChoice) bool {
-	return choice == seenOn || (choice != seenOff && c.sendsReadReceipts())
+// chooseSeen saves the choice for one chat and returns the new rule. With open,
+// the user is looking at the chat, so everything in it counts as read by now.
+func (c *ZaloClient) chooseSeen(ctx context.Context, chat string, choice seenChoice, open bool) (rule seenRule, err error) {
+	store, login := c.seenStore(), string(c.login.ID)
+	err = store.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		if rule, err = store.seenRule(ctx, login, chat); err != nil {
+			return err
+		}
+		hidden := !c.showsSeen(rule)
+		if rule.choice = choice; hidden && c.showsSeen(rule) {
+			rule.shownAt = time.Now().UnixNano()
+			if open {
+				// The receipt for the bot's answer would report it.
+				rule.readUntil = max(rule.readUntil, rule.shownAt)
+			}
+		}
+		return store.saveSeenRule(ctx, login, chat, rule)
+	})
+	return
 }
 
-func (c *ZaloClient) showsTyping(choice seenChoice) bool {
-	return choice != seenOff && c.sendsTyping()
+// chooseSeenGeneral saves the general choice for all the logins or for none.
+func chooseSeenGeneral(ctx context.Context, clients []*ZaloClient, choice seenChoice) error {
+	store := clients[0].seenStore()
+	return store.db.DoTxn(ctx, nil, func(ctx context.Context) error {
+		for _, c := range clients {
+			login := string(c.login.ID)
+			rule, err := store.seenRule(ctx, login, "")
+			if err != nil {
+				return err
+			}
+			hidden := !c.showsSeen(rule)
+			if rule.general = choice; hidden && c.showsSeen(rule) {
+				rule.generalShownAt = time.Now().UnixNano()
+			}
+			if err = store.saveSeenGeneral(ctx, login, rule); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// showsSeen and showsTyping combine the choices with the options in the config.
+// The chat's own choice comes first, then the general one, then the config.
+func (c *ZaloClient) showsSeen(rule seenRule) bool {
+	choice := rule.choice
+	if choice == seenDefault {
+		choice = rule.general
+	}
+	return choice == seenOn || (choice == seenDefault && c.sendsReadReceipts())
+}
+
+// "on" is about seen only. Typing also needs its own option, and no "off".
+func (c *ZaloClient) showsTyping(rule seenRule) bool {
+	return rule.choice != seenOff && rule.general != seenOff && c.sendsTyping()
 }
 
 // keepsSeen tells if a new message needs the fields for a later receipt. A
-// hidden chat keeps them too, for messages that are read after it is shown.
+// hidden chat keeps them too, for messages that are read after it is shown. So
+// a general choice keeps them whatever it is, because it can change at any time.
 func (c *ZaloClient) keepsSeen(ctx context.Context, chat string) bool {
 	if c.sendsReadReceipts() {
 		return true
@@ -113,7 +194,7 @@ func (c *ZaloClient) keepsSeen(ctx context.Context, chat string) bool {
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to read the seen choice")
 	}
-	return err == nil && rule.choice == seenOn
+	return err == nil && (rule.choice == seenOn || rule.general != seenDefault)
 }
 
 var errMistypedCommand = bridgev2.WrapErrorInStatus(errors.New("this looks like a bridge command, so it was not sent to Zalo. Start it with the prefix in small letters and without a space before it")).

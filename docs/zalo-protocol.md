@@ -459,7 +459,7 @@ The encrypted parameters are `imei` and `msgInfos`. `msgInfos` is a JSON string 
 
 The web client makes one attempt, and does not try again after the errors 114 and -69.
 
-The bridge saves these fields with each message from another person, but only while `network.send_read_receipts` is on. It therefore sends nothing for older messages, for imported history, and for polls. A receipt covers the messages between the last read position and the new one. If there is no last position, it covers only the message that was read. A private read receipt in Beeper is not passed on.
+The bridge saves these fields with each message from another person, but only while `network.send_read_receipts` or the chat's own `seen on` is on. It therefore sends nothing for older messages, for imported history, and for polls. A receipt covers the messages between the last read position and the new one. If there is no last position, it covers only the message that was read. A private read receipt in Beeper is not passed on.
 
 ## Typing
 

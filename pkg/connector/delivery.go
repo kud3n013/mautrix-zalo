@@ -28,7 +28,7 @@ func newDeliveryStore(ctx context.Context, db *dbutil.Database) (*deliveryStore,
 		"CREATE TABLE IF NOT EXISTS zalo_resume (login_id TEXT PRIMARY KEY, checkpoint TEXT NOT NULL DEFAULT '', initialized BOOLEAN NOT NULL DEFAULT false)",
 		"CREATE TABLE IF NOT EXISTS zalo_inbox (login_id TEXT NOT NULL, chat TEXT NOT NULL, mid TEXT NOT NULL, ts BIGINT NOT NULL, payload TEXT NOT NULL, retry BIGINT NOT NULL DEFAULT 0, PRIMARY KEY(login_id,chat,mid))",
 		"CREATE INDEX IF NOT EXISTS zalo_pending ON zalo_inbox(login_id,retry,ts) WHERE payload<>''",
-		outboxSchema, aliasSchema, recallSchema, historySchema, pollSchema, pollSendSchema,
+		outboxSchema, aliasSchema, recallSchema, historySchema, pollSchema, pollSendSchema, seenSchema,
 		"CREATE INDEX IF NOT EXISTS zalo_outbox_retry ON zalo_outbox(login_id,client_id) WHERE state IN ('queued','accepted')",
 	} {
 		if _, err := db.Exec(ctx, ddl); err != nil {

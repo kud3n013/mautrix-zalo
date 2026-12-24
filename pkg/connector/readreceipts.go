@@ -37,11 +37,25 @@ func (c *ZaloClient) sendsReadReceipts() bool {
 	return c != nil && c.connector != nil && c.connector.Config.SendReadReceipts
 }
 
-// HandleMatrixReadReceipt does nothing unless send_read_receipts is on. After
-// an error bridgev2 keeps the old read position, so the next receipt covers
-// the same messages again.
+// HandleMatrixReadReceipt does nothing unless send_read_receipts or the chat's
+// own choice is on. After an error bridgev2 keeps the old read position, so the
+// next receipt covers the same messages again.
 func (c *ZaloClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.MatrixReadReceipt) error {
-	if !c.sendsReadReceipts() {
+	var rule seenRule
+	if msg != nil && msg.Portal != nil && msg.Portal.Portal != nil {
+		var err error
+		if rule, err = c.seenRule(ctx, string(msg.Portal.ID)); err != nil {
+			return fmt.Errorf("zalo: read the seen choice: %w", err)
+		}
+	}
+	if !c.showsSeen(rule.choice) {
+		if rule.choice == seenOff {
+			// The read position of bridgev2 moves on as well, so a failure
+			// here is no reason to keep the old one.
+			if err := c.seenStore().readWhileHidden(ctx, string(c.login.ID), string(msg.Portal.ID), msg.ReadUpTo); err != nil {
+				zerolog.Ctx(ctx).Err(err).Msg("Failed to save what was read in a hidden chat")
+			}
+		}
 		return nil
 	}
 	sender, ok := c.session.(seenSender)
@@ -51,7 +65,7 @@ func (c *ZaloClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.
 	if msg == nil || msg.Portal == nil || msg.Portal.Portal == nil || msg.Portal.ID == "" {
 		return fmt.Errorf("zalo: read receipt is missing a portal id")
 	}
-	items, err := c.unseenMessages(ctx, msg)
+	items, err := c.unseenMessages(ctx, msg, rule.readUntil)
 	if err != nil {
 		return err
 	}
@@ -66,8 +80,9 @@ func (c *ZaloClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.
 
 // unseenMessages lists what was read since the last receipt, oldest first.
 // Without a last receipt only the exact message counts, so that turning the
-// option on does not mark a whole history as read.
-func (c *ZaloClient) unseenMessages(ctx context.Context, msg *bridgev2.MatrixReadReceipt) ([]*zalolib.SeenItem, error) {
+// option on does not mark a whole history as read. Messages up to hiddenUntil
+// were read while the chat was hidden and stay unreported.
+func (c *ZaloClient) unseenMessages(ctx context.Context, msg *bridgev2.MatrixReadReceipt, hiddenUntil int64) ([]*zalolib.SeenItem, error) {
 	var messages []*database.Message
 	if !msg.LastRead.IsZero() && msg.LastRead.Before(msg.ReadUpTo) {
 		var err error
@@ -83,6 +98,9 @@ func (c *ZaloClient) unseenMessages(ctx context.Context, msg *bridgev2.MatrixRea
 	})
 	var items []*zalolib.SeenItem
 	for _, m := range messages {
+		if m.Timestamp.UnixNano() <= hiddenUntil {
+			continue
+		}
 		if meta, ok := m.Metadata.(*MessageMetadata); ok && meta != nil && meta.Seen != nil {
 			items = append(items, meta.Seen)
 		}

@@ -46,6 +46,7 @@ Everything is in the bridge's SQLite database. The Zalo session is there too, in
 | `zalo_recall` | Messages that were recalled or deleted |
 | `zalo_poll` | Which Beeper message shows a poll, the order of its options, and which answer belongs to which Zalo option |
 | `zalo_poll_send` | Polls created in Beeper, so that none is created twice |
+| `zalo_seen_choice` | For each chat, what the `seen` command chose, and up to where you read while it was hidden |
 | `zalo_phone_history` | Imported history. It stays after the import |
 | `zalo_phone_progress` | For each chat, up to where the history transfer is complete |
 
@@ -185,8 +186,8 @@ An older page does not wait forever. If Zalo can be reached but the link still f
 | Recall from Beeper | One attempt, no retry. If Zalo refuses, the bot writes in the chat |
 | Reaction from Zalo | Read only from the realtime stream. Waits up to 10 minutes for its message. Reactions from before the first use are ignored |
 | Reaction from Beeper | Tried once more after a timeout or Zalo's error code 112 |
-| Read receipt from Beeper | Only with `network.send_read_receipts`. One attempt. After an error the next receipt covers the same messages again |
-| Typing from Beeper | Only with `network.send_typing`. At most once every 10 seconds for each chat, without a retry |
+| Read receipt from Beeper | Only with `network.send_read_receipts` or `seen on` for the chat, and never with `seen off`. One attempt. After an error the next receipt covers the same messages again |
+| Typing from Beeper | Only with `network.send_typing`, and never with `seen off` for the chat. At most once every 10 seconds for each chat, without a retry |
 | Typing from Zalo | Read only from the realtime stream, shown for 10 seconds, and only in chats that are already in Beeper |
 | Call alert | Only for a call that started to ring at most 60 seconds ago. Each call gives one alert |
 

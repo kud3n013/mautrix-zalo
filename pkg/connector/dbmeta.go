@@ -82,7 +82,8 @@ type MessageMetadata struct {
 	Preview string `json:"preview,omitempty"`
 	// PollCard identifies the version of a poll that Beeper shows.
 	PollCard string `json:"poll_card,omitempty"`
-	// Seen is kept for read receipts, and only while they are turned on.
+	// Seen is kept for read receipts, and only while they are turned on in the
+	// config or for this chat.
 	Seen *zalolib.SeenItem `json:"seen,omitempty"`
 }
 

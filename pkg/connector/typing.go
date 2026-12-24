@@ -57,7 +57,8 @@ func (c *ZaloClient) sendsTyping() bool {
 	return c != nil && c.connector != nil && c.connector.Config.SendTyping
 }
 
-// HandleMatrixTyping does nothing unless send_typing is on.
+// HandleMatrixTyping does nothing unless send_typing is on and the chat is not
+// hidden.
 func (c *ZaloClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
 	if !c.sendsTyping() || msg == nil || !msg.IsTyping {
 		return nil
@@ -68,6 +69,11 @@ func (c *ZaloClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.Matri
 	}
 	if msg.Portal == nil || msg.Portal.Portal == nil || msg.Portal.ID == "" {
 		return errors.New("zalo: typing is missing a portal id")
+	}
+	if rule, err := c.seenRule(ctx, string(msg.Portal.ID)); err != nil {
+		return fmt.Errorf("zalo: read the seen choice: %w", err)
+	} else if !c.showsTyping(rule.choice) {
+		return nil
 	}
 	if !c.typing.allow(string(msg.Portal.ID), time.Now()) {
 		return nil

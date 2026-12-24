@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -349,6 +350,30 @@ func TestWebSocketHandshakeTimeout(t *testing.T) {
 	}
 	if time.Since(start) > 3*time.Second {
 		t.Fatal("handshake ignored ctx deadline")
+	}
+}
+
+// expiredConn fails every read as a socket does once its deadline has passed.
+type expiredConn struct{ net.Conn }
+
+func (expiredConn) Read([]byte) (int, error) { return 0, os.ErrDeadlineExceeded }
+
+// The socket deadline can fire before the context's timer. The caller must
+// still see context.DeadlineExceeded.
+func TestWebSocketHandshakeSocketDeadlineFirst(t *testing.T) {
+	client, server := net.Pipe()
+	t.Cleanup(func() { _ = server.Close() })
+	go func() { _, _ = io.Copy(io.Discard, server) }()
+	p := Policy{AllowLoopback: true, Dial: func(context.Context, string, string) (net.Conn, error) {
+		return expiredConn{client}, nil
+	}}
+	ctx := testCtx(t)
+	_, err := p.DialWebSocket(ctx, "ws://127.0.0.1:1/", nil)
+	if ctx.Err() != nil {
+		t.Fatalf("context ended first: %v", ctx.Err())
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err %v, want deadline exceeded", err)
 	}
 }
 

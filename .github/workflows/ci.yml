@@ -19,8 +19,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        go-version: ["1.26", "1.27"]
+        include:
+          # mautrix-go imports encoding/json/v2, which Go 1.26 only has behind
+          # this experiment. Go 1.27 must build without it.
+          - go-version: "1.26"
+            goexperiment: jsonv2
+          - go-version: "1.27"
+            goexperiment: ""
     name: test (go ${{ matrix.go-version }})
+    env:
+      GOEXPERIMENT: ${{ matrix.goexperiment }}
     steps:
       - uses: actions/checkout@v7
 

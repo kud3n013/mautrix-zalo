@@ -179,7 +179,7 @@ The bridge does not look for the hidden members in another way. Leaders and peop
 
 ### Notices
 
-Zalo shows a line in the chat when someone joins, leaves or is removed. Beeper shows one too if a recent signal names a single person. The web client shows no line if the signal has `hideGroupInfo`, and neither does the bridge. Zalo also lets people leave without telling the group: only its leaders learn about it. Presumably that sets the same field, but no such signal has been seen yet.
+Zalo shows a line in the chat when someone joins, leaves or is removed. Beeper shows one too if a recent signal names a single person. The web client shows no line if the signal has `hideGroupInfo`, and neither does the bridge. Zalo also lets people leave without telling the group: only its leaders learn about it. That sets the same field: on 25 December 2026 a normal departure had it off and a silent one had it on.
 
 A person who leaves is the sender of the change, so that Beeper says they left. The bridge bot removes the others.
 

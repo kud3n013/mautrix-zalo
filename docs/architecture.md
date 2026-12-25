@@ -102,14 +102,14 @@ This starts when the bridge receives the message. If the bridge is away for minu
 | `uncertain` | The send has started, and no answer is known | Never sent again. Can be confirmed by an echo |
 | `accepted` | Zalo gave the message an ID | The bridge links it with the Matrix event |
 | `done` | Linked | Nothing |
-| `rejected` | An attachment failed for good or was refused | Nothing. No message was sent |
+| `rejected` | An attachment failed for good, or Zalo refused the message | Nothing. No message was sent |
 | `held` | The caption of an attachment that Zalo has not accepted yet | Becomes `queued` when the attachment is accepted |
 
-The state changes to `uncertain` *before* the request goes out. If the bridge stops at that moment, it can't send the message twice. Only when the connection to Zalo could not be opened at all does the message go back to `queued`. In every other case Beeper shows "Zalo delivery unconfirmed. Check the conversation before resending."
+The state changes to `uncertain` *before* the request goes out. If the bridge stops at that moment, it can't send the message twice. Only when the connection to Zalo could not be opened at all does the message go back to `queued`. If Zalo answers with an error, the message was not sent, and Beeper shows the reason. Error 1, or an error together with a message ID, does not count as a refusal. In every other case Beeper shows "Zalo delivery unconfirmed. Check the conversation before resending.", and the log has the cause ("Zalo did not confirm a message").
 
 **Interrupted sends.** If the bridge stops during a request, or Beeper can't be reached at the end of it, Beeper gets that message later. After a restart the bridge first waits for an echo: 2 minutes after the realtime connection has caught up, or 10 minutes if only the snapshot works. The column `told` makes sure that each message is reported once. If an echo arrives after the report, Beeper shows the message as delivered.
 
-**Captions.** A photo carries its caption. For any other file the caption is a separate text with its own row, saved together with the file. It goes out right after the file, before later messages. If the file is rejected, so is the caption. If the file stays `uncertain`, the caption waits for the echo of the file and does not hold up the chat. If Zalo does not confirm the caption, the bridge writes a notice in the chat and does not send it again. A late echo leads to a second notice that the caption has arrived. Beeper shows both as one message, so the text has a row without a Matrix event in the message table. This keeps phone history from adding it again. A reaction in Zalo to the caption alone is not shown.
+**Captions.** A photo carries its caption. For any other file the caption is a separate text with its own row, saved together with the file. It goes out right after the file, before later messages. If the file is rejected, so is the caption. If the file stays `uncertain`, the caption waits for the echo of the file and does not hold up the chat. If Zalo refuses the caption or does not confirm it, the bridge writes a notice in the chat and does not send it again. A late echo leads to a second notice that the caption has arrived. Beeper shows both as one message, so the text has a row without a Matrix event in the message table. This keeps phone history from adding it again. A reaction in Zalo to the caption alone is not shown.
 
 **Echo.** Zalo also sends your own messages back. An echo can confirm an `uncertain` message if all of these match:
 

@@ -155,7 +155,9 @@ func (c *ZaloClient) submit(ctx context.Context, sender identifiedTextSender, j 
 	if j.remote != "" {
 		return RemoteMessage{ChatID: j.chat, ID: j.remote, TimestampUnixMillis: j.ts}, nil
 	}
-	if j.state == "rejected" {
+	if j.state == "rejected" && j.kind == string(event.MsgText) {
+		return RemoteMessage{}, sendRefused{}.status()
+	} else if j.state == "rejected" {
 		return RemoteMessage{}, errUploadRejected
 	}
 	if j.state != "queued" {
@@ -173,6 +175,13 @@ func (c *ZaloClient) submit(ctx context.Context, sender identifiedTextSender, j 
 		if errors.As(err, &dial) && dial.Op == "dial" && s.restoreQueued(ctx, j) == nil {
 			return RemoteMessage{}, errSendPending
 		}
+		var refused sendRefused
+		if errors.As(err, &refused) {
+			if rejectErr := s.reject(ctx, j); rejectErr == nil {
+				return RemoteMessage{}, refused.status()
+			}
+		}
+		c.login.Log.Warn().Str("error", stripQuery(err.Error())).Msg("Zalo did not confirm a message")
 		return RemoteMessage{}, errSendUnknown
 	}
 	return s.confirmSend(ctx, j, sent)
@@ -253,21 +262,9 @@ func (c *ZaloClient) submitMedia(ctx context.Context, j *outgoingJob) (RemoteMes
 	}
 	// A permanent preparation failure or explicit refusal cannot be recovered
 	// by retrying. Release later jobs and clear the Matrix decryption metadata.
-	err = s.db.DoTxn(context.WithoutCancel(ctx), nil, func(ctx context.Context) error {
-		res, err := s.db.Exec(ctx, "UPDATE zalo_outbox SET state='rejected',body='' WHERE login_id=$1 AND mxid=$2 AND state=$3", j.login, j.mxid, j.state)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			return errSendUnknown
-		}
-		_, err = s.dropCaption(ctx, j.login, j.mxid)
-		return err
-	})
-	if err != nil {
+	if err = s.reject(ctx, j); err != nil {
 		return RemoteMessage{}, err
 	}
-	j.state, j.body = "rejected", ""
 	return RemoteMessage{}, errUploadRejected
 }
 
@@ -514,6 +511,9 @@ func (c *ZaloClient) retryJob(ctx context.Context, sender identifiedTextSender, 
 		_, err = c.submit(ctx, sender, j)
 		if errors.Is(err, errUploadRejected) {
 			c.sendJobStatus(ctx, j, errUploadRejected)
+			return nil
+		}
+		if c.tellRefused(ctx, j, err) {
 			return nil
 		}
 		if errors.Is(err, errSendUnknown) && j.isCaption() {

@@ -1146,13 +1146,17 @@ func (s *liveSession) sendRichTextID(ctx context.Context, chatID, text, clientID
 	if err != nil {
 		return RemoteMessage{}, err
 	}
-	if code := responseCode(response); code != 0 {
-		return RemoteMessage{}, fmt.Errorf("zalo: send error %d: %s", code, responseMessage(response))
-	}
 	data := responseData(response)
 	id := firstString(data, "msgId", "globalMsgId", "id")
 	if nested, ok := data["msg"].(map[string]any); ok && id == "" {
 		id = firstString(nested, "msgId", "globalMsgId", "id")
+	}
+	// The same rule as for attachments: 1 and an answer with an ID are unclear.
+	if code := responseCode(response); code != 0 {
+		if code != 1 && id == "" {
+			return RemoteMessage{}, sendRefused{code}
+		}
+		return RemoteMessage{}, fmt.Errorf("zalo: unclear send error %d", code)
 	}
 	if !validOpaqueID(id) || id == "0" || id == "-1" {
 		return RemoteMessage{}, errors.New("zalo: send response has no message id")

@@ -31,6 +31,7 @@ type captionBridge struct {
 	clients map[string]string
 	fail    map[string]error // By post, once.
 	refuse  bool
+	answers map[string]string // By post.
 }
 
 func newCaptionBridge(t *testing.T) *captionBridge {
@@ -59,6 +60,9 @@ func (b *captionBridge) connect() {
 		if err := b.fail[post]; err != nil {
 			delete(b.fail, post)
 			return netpolicy.Response{}, err
+		}
+		if answer := b.answers[post]; answer != "" {
+			return outboundReply(b.t, s, answer), nil
 		}
 		if b.refuse {
 			return outboundReply(b.t, s, `{"error_code":5,"data":{}}`), nil

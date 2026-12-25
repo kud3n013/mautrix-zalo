@@ -103,6 +103,8 @@ func (c *ZaloClient) submitCaption(ctx context.Context, sender identifiedTextSen
 	if j.state == "queued" {
 		if _, err = c.submit(ctx, sender, j); errors.Is(err, errSendUnknown) {
 			c.captionUnknown(ctx, j)
+		} else {
+			c.tellRefused(ctx, j, err)
 		}
 	}
 	if j.state == "accepted" && c.login.Bridge != nil {

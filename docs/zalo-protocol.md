@@ -86,7 +86,7 @@ A successful response supplies `zpw_enk`, the numeric user ID, the display name,
 
 **Contacts and groups.** `getfriends` and profile lookup give the direct contacts. The PC group directory uses `getlg/v4`, and then `getmg-v2` with zero versions for names and members. A group ID has the prefix `g` inside the bridge, and is a bare `grid` on the wire.
 
-**Sending text.** Direct texts use `sms`, and group texts use `group/sendmsg`.
+**Sending text.** Direct texts use `sms`, and group texts use `group/sendmsg`. A non-zero `error_code` means that Zalo did not take the text. The web client explains 119 to 130, 161, 164 and 243, for example 164: you are no longer in the group. The bridge shows these reasons in Beeper. No real refusal has been recorded yet.
 
 **Snapshot.** HTTP `get-last-msgs` gives the baseline and the regular check. The read state from `get-last-seen` is best effort. Command 12009 requires a JSON-encoded `param` with the lists `group` and `oneone`. They contain bare conversation IDs, up to 50 each.
 
